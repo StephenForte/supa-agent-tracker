@@ -18,9 +18,9 @@ function setup(signedIn = true) {
   const fetch = vi.fn<typeof globalThis.fetch>().mockImplementation(async input => {
     const path = String(input);
     const value = path === '/api/auth/get-session' ? signedIn ? { user: account } : null
-      : path === '/api/projects?include_archived=true' ? { items: seed.projects, nextCursor: null }
-      : path === '/api/runs' ? { items: seed.runs, nextCursor: null }
-      : path === '/api/agents' ? { items: seed.agents, nextCursor: null }
+      : path === '/api/projects?include_archived=true&limit=100' ? { items: seed.projects, nextCursor: null }
+      : path === '/api/runs?limit=100' ? { items: seed.runs, nextCursor: null }
+      : path === '/api/agents?limit=100' ? { items: seed.agents, nextCursor: null }
       : path === '/api/account' ? account : {};
     return new Response(JSON.stringify(value));
   });
@@ -34,7 +34,7 @@ it('uses exactly the existing seven-second poll and updates the page and badge t
   const { seed, fetch, unmount, router } = setup();
   await act(async () => {});
   expect(screen.getByText('3 items need you')).toBeVisible();
-  const calls = (path: string) => fetch.mock.calls.filter(([url]) => url === path).length;
+  const calls = (path: string) => fetch.mock.calls.filter(([url]) => String(url).split('?')[0] === path).length;
   expect(calls('/api/auth/get-session')).toBe(1);
   expect(calls('/api/runs')).toBe(1);
   seed.runs.find(run => run.id === 'run_3')!.workStatus = 'completed';
@@ -44,7 +44,7 @@ it('uses exactly the existing seven-second poll and updates the page and badge t
   expect(screen.getByText('2 items need you')).toBeVisible();
   expect(document.querySelector('[data-attention-count]')).toHaveTextContent('2');
   expect(calls('/api/runs')).toBe(2);
-  expect(calls('/api/projects?include_archived=true')).toBe(2);
+  expect(calls('/api/projects')).toBe(2);
   expect(calls('/api/agents')).toBe(2);
   expect(calls('/api/auth/get-session')).toBe(1);
   unmount(); router.dispose();
@@ -54,6 +54,6 @@ it('guards the route when signed out and does not request private attention reco
   const { fetch, router, unmount } = setup(false);
   await screen.findByRole('heading', { level: 1, name: 'Log in' });
   expect(router.state.location.pathname).toBe('/login');
-  expect(fetch.mock.calls.some(([url]) => ['/api/runs', '/api/projects?include_archived=true', '/api/agents'].includes(String(url)))).toBe(false);
+  expect(fetch.mock.calls.some(([url]) => ['/api/runs', '/api/projects', '/api/agents'].includes(String(url).split('?')[0]!))).toBe(false);
   unmount(); router.dispose();
 });

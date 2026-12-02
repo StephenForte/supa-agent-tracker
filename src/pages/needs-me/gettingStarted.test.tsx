@@ -32,9 +32,9 @@ function renderLive(options: { projects: Project[]; runs: Run[]; tokens: McpToke
   const fetch = vi.fn<typeof globalThis.fetch>().mockImplementation(async input => {
     const path = String(input);
     const value = path === '/api/auth/get-session' ? { user: account }
-      : path === '/api/projects?include_archived=true' ? { items: options.projects, nextCursor: null }
-      : path === '/api/runs' ? { items: options.runs, nextCursor: null }
-      : path === '/api/agents' ? { items: [], nextCursor: null }
+      : path === '/api/projects?include_archived=true&limit=100' ? { items: options.projects, nextCursor: null }
+      : path === '/api/runs?limit=100' ? { items: options.runs, nextCursor: null }
+      : path === '/api/agents?limit=100' ? { items: [], nextCursor: null }
       : path === '/api/account' ? account
       : path === '/api/tokens' ? options.tokens
       : null;

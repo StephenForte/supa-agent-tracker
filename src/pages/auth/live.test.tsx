@@ -23,7 +23,7 @@ async function setup(path: string, signedIn = true) {
     else if (path === '/api/auth/sign-in/email') authenticated = true;
     else if (path === '/api/auth/sign-out') authenticated = false;
     else if (path === '/api/account') value = account;
-    else if (path === '/api/projects?include_archived=true') value = { items: projects, nextCursor: null };
+    else if (path === '/api/projects?include_archived=true&limit=100') value = { items: projects, nextCursor: null };
     else if (path.startsWith('/api/agents')) value = { items: agents, nextCursor: null };
     else if (path.startsWith('/api/runs?') || path === '/api/runs') value = { items: runs.map(run => ({ ...run, events: undefined })), nextCursor: null };
     else if (path.startsWith('/api/runs/')) value = runs.find(run => run.id === path.split('/')[3]);
