@@ -18,6 +18,7 @@ Failures use one JSON shape and a stable `code`:
 | `unauthenticated` | 401 | Missing browser session or MCP credential |
 | `forbidden` | 403 | Authenticated, but not allowed to see or change the resource |
 | `not_found` | 404 | Unknown `/api` or `/mcp` path, or a missing resource |
+| `method_not_allowed` | 405 | Authenticated non-POST request to `/mcp` |
 | `conflict` | 409 | `expected_revision` does not match. `error.details.current` is the current resource |
 | `idempotency_mismatch` | 409 | The same `request_id` was reused with a different body |
 | `payload_too_large` | 413 | JSON body exceeds 1 MiB (1,048,576 bytes) |
@@ -158,12 +159,12 @@ is unchanged.
 or implemented. An `Origin` header, including an empty one, gets HTTP 403 `forbidden`
 before authentication, parsing or tool dispatch.
 
-HTTP sessions retain observed initialize `clientInfo` for reporting metadata. Each
-session is bound to its authenticated credential; another credential cannot reuse it.
-At most 200 sessions (including handshakes in progress) are held globally, expiring after 15 minutes idle; exceeding that
-cap returns HTTP 429 `rate_limited`. A missing/expired session gets 404; initialize
-again. DELETE closes a session. Restart loses sessions only; durable run/idempotency
-state remains in Postgres. Server info includes `name: "supa-agent-tracker"`,
+Each authenticated POST uses a fresh MCP server and transport. Clients can call tools
+after a restart without initializing again. The tracker ignores incoming session IDs
+and issues none. Authenticated non-POST requests (including GET and DELETE) return
+405 with `Allow: POST`. Tool calls record their own User-Agent. Runs store null for
+observed initialize clientInfo. Durable run and idempotency state lives in Postgres.
+Server info includes `name: "supa-agent-tracker"`,
 `version: "1.0.0"`, and extension `api_version: "1"` (also in `_meta`); SDK clients
 that strip unknown server-info extensions can read it from `get_project`.
 
@@ -273,7 +274,7 @@ The single-instance in-memory limiter permits **120 authenticated HTTP requests 
 credential per fixed 60-second window**, including initialization and notifications.
 It returns HTTP 429 `rate_limited` and `Retry-After: 60`; limits reset on restart.
 It is a workload bound for the current single Render instance, not a distributed
-limit. Session limits are separate. Request logs for token/MCP routes omit URLs,
+limit. Request logs for token/MCP routes omit URLs,
 headers and bodies so URL query credentials cannot leak through logging.
 ## Projects, agents and runs
 

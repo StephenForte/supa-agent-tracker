@@ -64,7 +64,6 @@ try {
       return body.result;
     }
     await post('initialize', { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'supa-heartbeat', version: '1.0.0' } }, 1);
-    if (!session) throw new Error('missing session');
     headers['mcp-protocol-version'] = '2025-11-25';
     await post('notifications/initialized', {});
     const result = await post('tools/call', { name: 'heartbeat', arguments: { run_id: runId, request_id: randomUUID() } }, 2);
