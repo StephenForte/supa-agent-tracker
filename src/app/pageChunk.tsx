@@ -29,14 +29,20 @@ function ChunkReloadPrompt() {
   return <div role="alert" className="error-state"><p>This page failed to load. Reload to continue.</p><Button onClick={() => pageChunk.reload()}>Reload</Button></div>;
 }
 
+function currentLocation(): string {
+  return `${window.location.pathname}${window.location.search}`;
+}
+
 /** One automatic reload after a failed page import, then a visible prompt. */
 export async function importPage<P extends object>(load: () => Promise<{ default: ComponentType<P> }>): Promise<{ default: ComponentType<P> }> {
+  const here = currentLocation();
   try {
     const module = await load();
     clearReloadFlag();
     return module;
   } catch {
-    if (recordFirstReload()) {
+    // A late failure must not reload a route the user has already left.
+    if (currentLocation() === here && recordFirstReload()) {
       try { pageChunk.reload(); } catch { /* the prompt stays on screen */ }
     }
     return { default: ChunkReloadPrompt as unknown as ComponentType<P> };

@@ -32,6 +32,24 @@ describe('page chunk recovery', () => {
     expect(second.default).toBe(first.default);
   });
 
+  it('does not reload when the route changed before the import failed', async () => {
+    const reload = vi.spyOn(pageChunk, 'reload').mockImplementation(() => {});
+    window.history.pushState({}, '', '/projects');
+    try {
+      let rejectLoad: (error: Error) => void = () => {};
+      const pending = importPage(() => new Promise<{ default: ComponentType }>((_resolve, reject) => { rejectLoad = reject; }));
+      window.history.pushState({}, '', '/agents');
+      rejectLoad(new Error('missing chunk'));
+      const result = await pending;
+      expect(reload).not.toHaveBeenCalled();
+      expect(sessionStorage.getItem(PAGE_CHUNK_RELOAD_KEY)).toBeNull();
+      render(createElement(result.default));
+      expect(screen.getByRole('button', { name: 'Reload' })).toBeVisible();
+    } finally {
+      window.history.pushState({}, '', '/');
+    }
+  });
+
   it('shows the prompt without reloading when the flag cannot be stored', async () => {
     const reload = vi.spyOn(pageChunk, 'reload').mockImplementation(() => {});
     vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('denied'); });
