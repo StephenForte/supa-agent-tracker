@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import Fastify from 'fastify';
+import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
@@ -19,7 +19,7 @@ import { createRun, getRun } from '../repo/runs.js';
 import { getCredential } from '../repo/credentials.js';
 import { createNextStep, setStepCompletion, setWaitingNote } from '../repo/next-steps.js';
 import { setPrivateNote } from '../repo/private-notes.js';
-import { registerMcpRoutes, CREDENTIAL_REQUESTS_PER_MINUTE } from './routes.js';
+import { CREDENTIAL_REQUESTS_PER_MINUTE } from './routes.js';
 
 const owner = { kind: 'user' as const, userId: 'mcp-owner' };
 let scratch: ScratchDatabase; let pool: pg.Pool; let db: AppDatabase; let app: FastifyInstance; let base: string;
@@ -58,6 +58,18 @@ async function issue(request_id: string, projectIds = [x.id]) {
 async function edit(action: string, id: string, expected_revision: number, request_id: string) {
   return app.inject({ method: 'POST', url: `/api/tokens/${id}/${action}`, headers: { 'x-test-user-id': owner.userId }, payload: { expected_revision, request_id } });
 }
+function rpcHeaders(token: string) {
+  return { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream',
+    'mcp-protocol-version': '2025-11-25', 'mcp-session-id': 'missing-session' };
+}
+async function listProjects(url: string, headers: Record<string, string>) {
+  const response = await fetch(`${url}/mcp`, { method: 'POST', headers,
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'list_projects', arguments: {} } }) });
+  expect(response.status).toBe(200);
+  expect(response.headers.get('mcp-session-id')).toBeNull();
+  const body = await response.json() as { result: { content: [{ text: string }] } };
+  return (JSON.parse(body.result.content[0].text) as ToolResponse).items.map(project => project.id);
+}
 const checkIn = (request_id: string) => ({ project_id: x.id, agent_name: 'worker', title: 'Implement MCP', workload_type: 'coding', task_id: 'P1-C1', request_id });
 
 describe('MCP and tokens over real Postgres and the SDK HTTP client', () => {
@@ -85,7 +97,7 @@ describe('MCP and tokens over real Postgres and the SDK HTTP client', () => {
     expect(client.getServerVersion()).toMatchObject({ name: 'supa-agent-tracker', version: '1.0.0' });
     const raw = await fetch(`${base}/mcp`, { method: 'POST', headers: { Authorization: `Bearer ${plaintext}`, 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'raw-test', version: '1' } } }) });
     expect(((await raw.json()) as { result: { serverInfo: { api_version: string } } }).result.serverInfo.api_version).toBe('1');
-    await fetch(`${base}/mcp`, { method: 'DELETE', headers: { Authorization: `Bearer ${plaintext}`, 'mcp-session-id': raw.headers.get('mcp-session-id')! } });
+    expect(raw.headers.get('mcp-session-id')).toBeNull();
     expect((await app.inject('/.well-known/oauth-protected-resource')).json()).toMatchObject({ resource: 'https://tracker.example/mcp', bearer_methods_supported: ['header'] });
   });
   it('completes the run lifecycle, preserving revision on heartbeats and review status after finish', async () => {
@@ -114,7 +126,7 @@ describe('MCP and tokens over real Postgres and the SDK HTTP client', () => {
     expect((await call('heartbeat', { run_id: start.run_id, request_id: 'late' })).error.code).toBe('validation_error');
     const run = await getRun(db, owner, x.id, start.run_id);
     expect(run).toMatchObject({ executionState: 'finished', workStatus: 'waiting_for_review', revision: 4, harness: null, model: null,
-      observedClientInfo: { name: 'observed-test-client', version: '2.0' }, observedUserAgent: 'test-UA' });
+      observedClientInfo: null, observedUserAgent: 'test-UA' });
     expect(run.events.filter((e) => e.kind === 'heartbeat')).toHaveLength(1);
     expect(run.tools?.[0]?.coverage).toBe('self_reported');
     const project = await call('get_project', { project_id: x.id }); expect(project.running_runs).toEqual([]); expect(project.api_version).toBe('1');
@@ -137,17 +149,18 @@ describe('MCP and tokens over real Postgres and the SDK HTTP client', () => {
     expect((await app.inject({ method: 'POST', url: `/api/tokens/${tokenId}/revoke`, headers: { 'x-test-user-id': 'other-owner' }, payload: { request_id: 'steal', expected_revision: 1 } })).statusCode).toBe(404);
     expect((await getCredential(db, owner, tokenId)).revokedAt).toBeNull();
   });
-  it('rejects session reuse by a different credential and paginates granted projects', async () => {
+  it('isolates interleaved requests using the same stale session ID and paginates granted projects', async () => {
     const wide = await issue('wide-token', [x.id, y.id]);
     const wideClient = await connect(wide.plaintext);
     const first = await call('list_projects', { limit: 1 }, wideClient);
     const page = first as ToolResponse & { nextCursor: string };
     const second = await call('list_projects', { limit: 1, cursor: page.nextCursor }, wideClient);
     expect(new Set([...first.items, ...second.items].map((project) => project.id))).toEqual(new Set([x.id, y.id]));
-    const raw = await fetch(`${base}/mcp`, { method: 'POST', headers: { Authorization: `Bearer ${plaintext}`, 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'session-owner', version: '1' } } }) });
-    const session = raw.headers.get('mcp-session-id')!; await raw.text();
-    expect((await app.inject({ url: '/mcp', headers: { authorization: `Bearer ${wide.plaintext}`, 'mcp-session-id': session } })).statusCode).toBe(404);
-    await fetch(`${base}/mcp`, { method: 'DELETE', headers: { Authorization: `Bearer ${plaintext}`, 'mcp-session-id': session } });
+    const narrow = await issue('y-only', [y.id]);
+    await Promise.all(Array.from({ length: 20 }, async (_, i) => {
+      const ids = await listProjects(base, rpcHeaders(i % 2 ? plaintext : narrow.plaintext));
+      expect(ids).toEqual([i % 2 ? x.id : y.id]);
+    }));
     expect((await call('get_project', { project_id: y.id }, wideClient)).api_version).toBe('1');
   });
   it('reuses logical agents across distinct executions and keeps automation fields unknown', async () => {
@@ -258,12 +271,12 @@ describe('MCP and tokens over real Postgres and the SDK HTTP client', () => {
   it('limits each credential independently with HTTP 429 and rate_limited', async () => {
     const issued = await issue('limiter');
     for (let i = 0; i < CREDENTIAL_REQUESTS_PER_MINUTE; i++) {
-      expect((await app.inject({ url: '/mcp', headers: { authorization: `Bearer ${issued.plaintext}` } })).statusCode).toBe(400);
+      expect((await app.inject({ url: '/mcp', headers: { authorization: `Bearer ${issued.plaintext}` } })).statusCode).toBe(405);
     }
     const limited = await app.inject({ url: '/mcp', headers: { authorization: `Bearer ${issued.plaintext}` } });
-    expect(limited.statusCode).toBe(429); expect(limited.json().error.code).toBe('rate_limited');
+    expect(limited.headers['retry-after']).toBe('60'); expect(limited.statusCode).toBe(429); expect(limited.json().error.code).toBe('rate_limited');
     const independent = await issue('independent');
-    expect((await app.inject({ url: '/mcp', headers: { authorization: `Bearer ${independent.plaintext}` } })).statusCode).toBe(400);
+    expect((await app.inject({ url: '/mcp', headers: { authorization: `Bearer ${independent.plaintext}` } })).statusCode).toBe(405);
   });
   it('permits empty-scope tokens while returning no projects and rejecting every mutation safely', async () => {
     const empty = await issue('empty-token', []); const c = await connect(empty.plaintext);
@@ -278,45 +291,63 @@ describe('MCP and tokens over real Postgres and the SDK HTTP client', () => {
       expect((await call(name, args, c)).error.code).toBe('not_found');
     }
   });
-  it('holds the 200-session limit across concurrent initialization and releases failed reservations', async () => {
-    const bounded = Fastify({ logger: false });
-    const pending: Promise<Response>[] = []; let release: () => void = () => undefined; let spy: ReturnType<typeof vi.spyOn> | undefined;
-    try {
-      await registerMcpRoutes(bounded, { pool, migrationsDir, spaRoot: '/unused', config: { publicUrl: 'http://localhost' } });
-      const url = await bounded.listen({ port: 0, host: '127.0.0.1' });
-      const tokens: string[] = [];
-      for (let i = 0; i < 3; i++) {
-        const issued = (await bounded.inject({ method: 'POST', url: '/api/tokens', headers: { 'x-test-user-id': owner.userId }, payload: { label: 'Capacity test', project_ids: [x.id], request_id: `capacity-token-${i}` } })).json();
-        expect(issued.plaintext).toBeTruthy(); tokens.push(issued.plaintext); secrets.push(issued.plaintext);
-      }
-      const initialize = (token: string, accept = 'application/json, text/event-stream') => fetch(`${url}/mcp`, {
-        method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', Accept: accept },
-        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'capacity-test', version: '1' } } }),
-      });
-      // Failed transport negotiation must not consume a slot.
-      const failed = await initialize(tokens[2]!, 'application/json'); expect(failed.status).toBe(406); await failed.text();
-      for (let i = 0; i < 199; i++) {
-        const response = await initialize(tokens[Math.floor(i / 100)]!); expect(response.status).toBe(200); await response.json();
-      }
-      const gate = new Promise<void>((resolve) => { release = resolve; });
-      const original = McpServer.prototype.connect;
-      spy = vi.spyOn(McpServer.prototype, 'connect').mockImplementation(async function (this: McpServer, ...args: Parameters<McpServer['connect']>) {
-        await gate; return original.apply(this, args);
-      });
-      const first = initialize(tokens[2]!); pending.push(first);
-      await vi.waitFor(() => expect(spy!.mock.calls.length).toBe(1));
-      let secondFinished = false;
-      const second = initialize(tokens[2]!).then((response) => { secondFinished = true; return response; }); pending.push(second);
-      await vi.waitFor(() => expect(secondFinished || spy!.mock.calls.length === 2).toBe(true));
-      release();
-      const responses = await Promise.all(pending);
-      const statuses = responses.map((response) => response.status).sort();
-      await Promise.all(responses.map((response) => response.text()));
-      expect(statuses).toEqual([200, 429]);
-    } finally {
-      release(); await Promise.allSettled(pending); spy?.mockRestore(); await bounded.close();
+  it('continues calling tools after restart with unchanged headers and grants', async () => {
+    const token = (await issue('restart-token')).plaintext;
+    const headers = rpcHeaders(token);
+    const options = { config: { databaseUrl: scratch.connectionString, publicUrl: 'http://localhost', nodeEnv: 'test' as const,
+      port: 0, migrateOnBoot: false }, pool, migrationsDir, spaRoot: '/unused', logger: false };
+    for (const initialize of [true, false]) {
+      const instance = await buildApp(options);
+      try {
+        const url = await instance.listen({ port: 0, host: '127.0.0.1' });
+        if (initialize) {
+          const init = await fetch(`${url}/mcp`, { method: 'POST', headers,
+            body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {
+              protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'restart', version: '1' } } }) });
+          expect(init.status).toBe(200);
+          expect(await init.json()).toMatchObject({ result: { protocolVersion: '2025-11-25' } });
+        }
+        expect(await listProjects(url, headers)).toEqual([x.id]);
+      } finally { await instance.close(); }
     }
+  });
+  it('closes each dedicated server and transport after negotiation failure and 200 tool calls', async () => {
+    const tokens = [await issue('cleanup-1'), await issue('cleanup-2')];
+    const connect = vi.spyOn(McpServer.prototype, 'connect');
+    const closeServer = vi.spyOn(McpServer.prototype, 'close');
+    const closeTransport = vi.spyOn(StreamableHTTPServerTransport.prototype, 'close');
+    try {
+      const failed = await fetch(`${base}/mcp`, { method: 'POST', headers: { ...rpcHeaders(tokens[0].plaintext), Accept: 'application/json' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }) });
+      expect(failed.status).toBe(406);
+      await failed.text();
+      for (let i = 0; i < 200; i++) {
+        expect(await listProjects(base, rpcHeaders(tokens[i % 2].plaintext))).toEqual([x.id]);
+      }
+      expect(connect).toHaveBeenCalledTimes(201);
+      expect(new Set(connect.mock.contexts).size).toBe(201);
+      expect(new Set(connect.mock.calls.map(([transport]) => transport)).size).toBe(201);
+      expect(closeServer.mock.contexts).toEqual(connect.mock.contexts);
+      expect(closeTransport.mock.contexts).toEqual(connect.mock.calls.map(([transport]) => transport));
+    } finally { connect.mockRestore(); closeServer.mockRestore(); closeTransport.mockRestore(); }
   }, 30_000);
+  it('returns 405 before transport dispatch and preserves the authentication challenge', async () => {
+    const token = (await issue('methods')).plaintext;
+    const dispatch = vi.spyOn(StreamableHTTPServerTransport.prototype, 'handleRequest');
+    try {
+      for (const method of ['GET', 'DELETE', 'PUT', 'PATCH', 'HEAD', 'OPTIONS', 'TRACE', 'QUERY'] as const) {
+        const response = await app.inject({ method, url: '/mcp', headers: rpcHeaders(token) });
+        expect(response.statusCode).toBe(405);
+        expect(response.headers).toMatchObject({ allow: 'POST', 'cache-control': 'no-store', 'content-type': expect.stringContaining('application/json') });
+        if (method !== 'HEAD') expect(response.json().error.code).toBe('method_not_allowed');
+      }
+      expect(dispatch).not.toHaveBeenCalled();
+      const post = await app.inject({ method: 'POST', url: '/mcp' });
+      const get = await app.inject('/mcp');
+      expect([post.statusCode, get.statusCode]).toEqual([401, 401]);
+      expect(get.headers['www-authenticate']).toBe(post.headers['www-authenticate']);
+    } finally { dispatch.mockRestore(); }
+  });
   it('names handler rules and does not store a replay of an invalid body', async () => {
     const fresh = await connect((await issue('validation-rules-token')).plaintext);
     const missingTask = { project_id: x.id, agent_name: 'worker', title: 'Implement MCP', workload_type: 'coding', request_id: 'idem-invalid-coding' };
@@ -397,10 +428,7 @@ describe('MCP and tokens over real Postgres and the SDK HTTP client', () => {
     });
     expect(raw.status).toBe(200);
     expect(raw.headers.get('x-content-type-options')).toBe('nosniff');
-    const session = raw.headers.get('mcp-session-id');
+    expect(raw.headers.get('mcp-session-id')).toBeNull();
     await raw.text();
-    if (session) {
-      await fetch(`${base}/mcp`, { method: 'DELETE', headers: { Authorization: `Bearer ${issued.plaintext}`, 'mcp-session-id': session } });
-    }
   });
 });

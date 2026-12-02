@@ -74,11 +74,11 @@ describe('heartbeat adapter against the real MCP server', () => {
     if (temp) await rm(temp, { recursive: true, force: true });
   });
 
-  it('sends one event without revision churn, closes its session and throttles the next spawn', async () => {
+  it('sends one event without revision churn, uses three stateless requests and throttles the next spawn', async () => {
     const checked = await run('flow'); const before = requests;
     expect(await spawn(checked.file)).toMatchObject({ stdout: '', stderr: 'supa heartbeat: sent\n' });
     expect(await snapshot(checked.run_id)).toMatchObject({ revision: checked.revision, events: 1 });
-    expect(requests - before).toBe(4); // initialize, initialized, tools/call, DELETE
+    expect(requests - before).toBe(3); // initialize, initialized, tools/call
     const after = requests;
     expect(await spawn(checked.file)).toMatchObject({ stdout: '', stderr: 'supa heartbeat: throttled\n' });
     expect(requests).toBe(after);
