@@ -173,3 +173,12 @@ Unchanged: the server still accepts project_id on both endpoints (MCP and API cl
 Out of scope: next-steps and private-note requests per project (4 ms of database CPU per poll; not worth a change).
 If you think Project detail should keep a scoped fetch, argue it with numbers in your report; do not split the path silently.
 Add to the return block: LIST REQUESTS PER PROJECTS-PAGE LOAD AND PER IDLE POLL, before and after, measured.
+
+P2-AL ADDENDUM 1 (planner, 2026-12-02) — test scope. The brief wrongly closed all of src/pages/**.
+
+You may edit test files under src/ that fake fetch by list URL (src/pages/auth/live.test.tsx,
+src/pages/needs-me/gettingStarted.test.tsx, src/pages/needs-me/NeedsMePage.http.test.tsx, and any others you
+find), only so their fake fetch and URL-keyed call counts follow your new request URLs and responses.
+Every assertion stays. Negative assertions matched by URL (NeedsMePage.http.test.tsx) must still be able to fail.
+Declare each file under EXISTING CHECKS MODIFIED. P2-AK changed the same matchers for limit=100 and is merged
+(main 34a7057): start from current main. Product code scope is unchanged: no page, feature or domain source.
