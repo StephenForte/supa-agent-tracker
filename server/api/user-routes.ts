@@ -13,7 +13,7 @@ import { AccessError, type Transaction, type UserAccess } from '../repo/access.j
 import { withIdempotency } from '../repo/idempotency-keys.js';
 import { createProject, getProject, listProjects, updateProject } from '../repo/projects.js';
 import { dismissRun, getRun, markRunDone, updateRun } from '../repo/runs.js';
-import { findOwnedRun, listUserAgents, listUserRuns, readAccount } from '../repo/views.js';
+import { findOwnedRun, listUserAgents, listUserRuns, pollCollection, readAccount } from '../repo/views.js';
 import {
   detailFromGetRun,
   toAccount,
@@ -114,15 +114,23 @@ export async function registerUserApiRoutes(app: FastifyInstance, deps: { pool: 
   app.get('/api/agents', guard, (request, reply) => handle(reply, async () => {
     const query = parse(scopedListQuerySchema, request.query, reply);
     if (!query) return;
-    const page = await listUserAgents(db, accessOf(request), { projectId: query.project_id, cursor: query.cursor, limit: query.limit });
-    return reply.send({ items: page.items.map(toAgent), nextCursor: page.nextCursor });
+    const access = accessOf(request);
+    const poll = query.changed_since === undefined ? undefined
+      : await pollCollection(db, access, 'agents', query.project_id, query.changed_since);
+    if (poll && 'changes' in poll) return reply.send(poll);
+    const page = await listUserAgents(db, access, { projectId: query.project_id, cursor: query.cursor, limit: query.limit, ids: query.ids?.split(',') });
+    return reply.send({ items: page.items.map(toAgent), nextCursor: page.nextCursor, ...poll });
   }));
 
   app.get('/api/runs', guard, (request, reply) => handle(reply, async () => {
     const query = parse(scopedListQuerySchema, request.query, reply);
     if (!query) return;
-    const page = await listUserRuns(db, accessOf(request), { projectId: query.project_id, cursor: query.cursor, limit: query.limit });
-    return reply.send({ items: page.items.map(toRunListItem), nextCursor: page.nextCursor });
+    const access = accessOf(request);
+    const poll = query.changed_since === undefined ? undefined
+      : await pollCollection(db, access, 'runs', query.project_id, query.changed_since);
+    if (poll && 'changes' in poll) return reply.send(poll);
+    const page = await listUserRuns(db, access, { projectId: query.project_id, cursor: query.cursor, limit: query.limit, ids: query.ids?.split(',') });
+    return reply.send({ items: page.items.map(toRunListItem), nextCursor: page.nextCursor, ...poll });
   }));
 
   app.get<{ Params: { runId: string } }>('/api/runs/:runId', guard, (request, reply) => handle(reply, async () => {

@@ -21,6 +21,7 @@ import * as runsRepo from '../repo/runs.js';
 import * as steps from '../repo/next-steps.js';
 import { findOwnedRun } from '../repo/views.js';
 import { createScratchDatabase, type ScratchDatabase } from '../test/database.js';
+import { createHttpSources } from '../../src/data/http/createHttpSources.js';
 import { limits } from './schemas.js';
 import { selectAttention } from '../alerts/match.js';
 
@@ -145,6 +146,92 @@ describe('user REST API', () => {
     await pool?.end();
     await scratch?.drop();
     if (spaRoot) rmSync(spaRoot, { recursive: true, force: true });
+  });
+
+  it('reconciles 1,000 rows, heartbeats and late subtransaction commits without resending idle records', async () => {
+    const id = 'poll-owner';
+    await db.insert(users).values({ id, email: 'poll@example.test', displayName: 'Poll' });
+    const project = await projectsRepo.createProject(db, { kind: 'user', userId: id }, {
+      name: 'Poll', type: 'coding', lifecycle: 'active', tags: [], staleThresholdMinutes: 15, heartbeatExpected: true, reportingInstructions: '',
+    });
+    const agent = await agentsRepo.createAgent(db, { kind: 'user', userId: id }, project.id, { name: 'one', title: 'One', workloadType: 'coding' });
+    await pool.query(`insert into runs (id, project_id, agent_id, title, workload_type)
+      select 'poll-'||n, $1, $2, 'Run '||n, 'coding' from generate_series(1, 1000) n`, [project.id, agent.id]);
+
+    let reader = id;
+    let requests = 0;
+    let records: string[] = [];
+    const { tracker } = createHttpSources({ fetch: async input => {
+      const response = await call('GET', String(input), reader);
+      const page = response.json();
+      requests++;
+      records.push(...(page.items ?? []).map((item: { id: string }) => item.id));
+      return new Response(response.body, { status: response.statusCode });
+    } });
+    const cycle = async () => {
+      requests = 0;
+      records = [];
+      const [runs, agents] = await Promise.all([tracker.listRuns(), tracker.listAgents()]);
+      return { runs, agents, requests, records };
+    };
+    const initial = await cycle();
+    expect(initial.runs).toHaveLength(1000);
+    expect(initial.agents.map(a => a.id)).toEqual([agent.id]);
+    expect(initial.requests).toBe(11);
+    expect(initial.records).toHaveLength(1001);
+    for (let i = 0; i < 3; i++) expect(await cycle()).toMatchObject({ requests: 2, records: [] });
+
+    const writer = await pool.connect();
+    try {
+      await writer.query('begin');
+      await writer.query('savepoint nested_writer');
+      await writer.query(`insert into runs (id, project_id, agent_id, title, workload_type, parent_run_id, updated_at, last_contact_at)
+        values ('poll-child',$1,$2,'Late child','coding','poll-1',now()-interval '1 day',now()-interval '1 day')`, [project.id, agent.id]);
+      await writer.query('release savepoint nested_writer');
+      expect(await cycle()).toMatchObject({ requests: 2, records: [] });
+      await writer.query('commit');
+    } finally {
+      await writer.query('rollback');
+      writer.release();
+    }
+    const late = await cycle();
+    expect(late.requests).toBe(3);
+    expect(late.records).toEqual(['poll-child']);
+    expect(late.runs).toHaveLength(1001);
+    expect(late.runs.find(r => r.id === 'poll-1')?.childRunIds).toEqual(['poll-child']);
+
+    const before = late.runs.find(r => r.id === 'poll-2')!;
+    await pool.query("update runs set last_contact_at=last_contact_at+interval '1 second' where id='poll-2'");
+    const heartbeat = await cycle();
+    expect(heartbeat.requests).toBe(3);
+    expect(heartbeat.records).toEqual(['poll-2']);
+    const after = heartbeat.runs.find(r => r.id === before.id)!;
+    expect(after).toMatchObject({ revision: before.revision, updatedAt: before.updatedAt });
+    expect(Date.parse(after.lastContactAt) - Date.parse(before.lastContactAt)).toBe(1000);
+    expect(await cycle()).toMatchObject({ requests: 2, records: [] });
+
+    // Simulate a different session cookie arriving before the focus/session refresh.
+    reader = userB;
+    expect((await tracker.listRuns()).every(r => r.projectId === betaId)).toBe(true);
+    expect((await tracker.listAgents()).map(a => a.id)).toEqual([agentBId]);
+  });
+
+  it('preserves legacy page bytes and scopes delta metadata and hydration to the owner', async () => {
+    for (const collection of ['agents', 'runs']) {
+      const path = '/api/' + collection;
+      const legacy = await call('GET', path + '?limit=1', userA);
+      const initial = await call('GET', path + '?limit=1&changed_since=start', userA);
+      const { items, nextCursor } = initial.json();
+      expect(legacy.body).toBe(JSON.stringify({ items, nextCursor }));
+      const foreignId = collection === 'agents' ? agentAId : richId;
+      expect((await call('GET', path + '?changed_since=start&ids=' + foreignId, userB)).json().items).toEqual([]);
+      for (const since of ['0', 'start']) {
+        expect((await call('GET', path + '?changed_since=' + since + '&project_id=' + alphaId, userB)).statusCode).toBe(404);
+      }
+      const own = (await call('GET', path + '?changed_since=0', userB)).json();
+      expect(own.changes).toHaveLength(1);
+      expect(own.changes[0].id).not.toBe(foreignId);
+    }
   });
 
   it('returns the signed-in account and an empty project list for a user with no projects', async () => {

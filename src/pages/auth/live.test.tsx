@@ -24,8 +24,9 @@ async function setup(path: string, signedIn = true) {
     else if (path === '/api/auth/sign-out') authenticated = false;
     else if (path === '/api/account') value = account;
     else if (path === '/api/projects?include_archived=true&limit=100') value = { items: projects, nextCursor: null };
-    else if (path.startsWith('/api/agents')) value = { items: agents, nextCursor: null };
-    else if (path.startsWith('/api/runs?') || path === '/api/runs') value = { items: runs.map(run => ({ ...run, events: undefined })), nextCursor: null };
+    else if (/^\/api\/(agents|runs)\?/.test(path) && new URL(path, 'http://test').searchParams.get('changed_since') === '1') value = { ownerId: account.id, token: '1', changes: [] };
+    else if (path.startsWith('/api/agents')) value = { ownerId: account.id, token: '1', items: agents, nextCursor: null };
+    else if (path.startsWith('/api/runs?') || path === '/api/runs') value = { ownerId: account.id, token: '1', items: runs.map(run => ({ ...run, events: undefined })), nextCursor: null };
     else if (path.startsWith('/api/runs/')) value = runs.find(run => run.id === path.split('/')[3]);
     else if (path.endsWith('/next-steps')) value = steps;
     else if (path.endsWith('/private-note')) value = note;

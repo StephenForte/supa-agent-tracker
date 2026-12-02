@@ -40,6 +40,7 @@ export function createObservable(visibility: Visibility | undefined = (globalThi
     if (visible()) void poll(true);
   }
   return {
+    clearPolled,
     subscribe(listener: () => void) {
       listeners.add(listener);
       if (listeners.size === 1) { visibility?.addEventListener('visibilitychange', visibilityChanged); focus?.addEventListener('focus', visibilityChanged); schedule(); }

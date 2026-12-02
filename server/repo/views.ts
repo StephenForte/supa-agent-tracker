@@ -52,19 +52,55 @@ export async function findOwnedRun(db: Database, access: UserAccess, runId: stri
   });
 }
 
+type ListQuery = { projectId?: string; cursor?: unknown; limit?: unknown; ids?: string[] };
+
+type Collection = 'agents' | 'runs';
+
+/** Capture the oldest transaction still capable of publishing new versions. Unlike a
+ * wall-clock lookback this overlap also covers writers waiting indefinitely on a lock. */
+export async function pollCollection(db: Database, access: UserAccess, collection: Collection, projectId: string | undefined, since: string) {
+  requireUser(access);
+  const read = async (tx: Transaction) => {
+    const [snapshot] = await tx.select({
+      low: sql<string>`pg_snapshot_xmin(pg_current_snapshot())::text`,
+      high: sql<string>`pg_snapshot_xmax(pg_current_snapshot())::text`,
+    }).from(users).where(eq(users.id, access.userId));
+    const { low: token, high } = snapshot!;
+    if (since === 'start') return { token, ownerId: access.userId };
+    const floor = BigInt(since);
+    const span = BigInt(high) - floor;
+    if (span < 0n) throw new PaginationError('changed_since is invalid');
+    // Tuple xmin is a 32-bit transaction ID. Compare on the ring, including
+    // subtransaction IDs. A tab older than a full wrap reconciles all versions.
+    const table = collection === 'runs' ? runs : agents;
+    const xid = sql`${table}.xmin::text::bigint`;
+    const wrap = 1n << 32n;
+    const inWindow = span >= wrap ? undefined : sql`mod(${xid} - ${String(floor % wrap)}::bigint + 4294967296, 4294967296) < ${String(span)}::bigint`;
+    const owned = and(eq(projects.ownerId, access.userId), projectId ? eq(table.projectId, projectId) : undefined, inWindow);
+    // Only version metadata crosses the overlap twice. Hydration fetches the
+    // IDs missing or different in this tab, so an idle poll sends no records.
+    const changes = collection === 'runs'
+      ? await tx.select({ id: runs.id, revision: runs.revision, lastContactAt: runs.lastContactAt }).from(runs)
+        .innerJoin(projects, eq(projects.id, runs.projectId)).where(owned)
+      : await tx.select({ id: agents.id }).from(agents).innerJoin(projects, eq(projects.id, agents.projectId)).where(owned);
+    return { token, ownerId: access.userId, changes };
+  };
+  return projectId ? withProject(db, access, projectId, read) : withActor(db, access, read);
+}
+
 export async function listUserAgents(
   db: Database,
   access: UserAccess,
-  query: { projectId?: string; cursor?: unknown; limit?: unknown } = {},
+  query: ListQuery = {},
 ): Promise<Page<AgentRow>> {
   requireUser(access);
   const { cursor, limit } = parsePageQuery(query);
-  const read = (tx: Transaction) => listAgents(tx, access, query.projectId, cursor, limit);
+  const read = (tx: Transaction) => listAgents(tx, access, query.projectId, cursor, limit, query.ids);
   if (query.projectId) return withProject(db, access, query.projectId, read);
   return withActor(db, access, read);
 }
 
-async function listAgents(tx: Transaction, access: UserAccess, projectId: string | undefined, cursor: string | null, limit: number): Promise<Page<AgentRow>> {
+async function listAgents(tx: Transaction, access: UserAccess, projectId: string | undefined, cursor: string | null, limit: number, ids?: string[]): Promise<Page<AgentRow>> {
   const afterId = cursor ? decodeIdCursor(cursor) : null;
   let boundary: ReturnType<typeof sql> | undefined;
   if (afterId) {
@@ -76,7 +112,7 @@ async function listAgents(tx: Transaction, access: UserAccess, projectId: string
   }
   const rows = await tx.select({ agent: agents }).from(agents)
     .innerJoin(projects, eq(projects.id, agents.projectId))
-    .where(and(eq(projects.ownerId, access.userId), projectId ? eq(agents.projectId, projectId) : undefined, boundary))
+    .where(and(eq(projects.ownerId, access.userId), projectId ? eq(agents.projectId, projectId) : undefined, ids ? inArray(agents.id, ids) : undefined, boundary))
     .orderBy(agents.name, agents.id)
     .limit(limit + 1);
   const page = pageItems(rows, limit, (row) => encodeIdCursor(row.agent.id));
@@ -86,22 +122,23 @@ async function listAgents(tx: Transaction, access: UserAccess, projectId: string
 export async function listUserRuns(
   db: Database,
   access: UserAccess,
-  query: { projectId?: string; cursor?: unknown; limit?: unknown } = {},
+  query: ListQuery = {},
 ): Promise<Page<RunListRecord>> {
   requireUser(access);
   const { cursor, limit } = parsePageQuery(query);
   if (cursor && !/^[A-Za-z0-9-]{1,128}$/.test(cursor)) throw new PaginationError('cursor is invalid');
-  const read = (tx: Transaction) => listRuns(tx, access, query.projectId, cursor, limit);
+  const read = (tx: Transaction) => listRuns(tx, access, query.projectId, cursor, limit, query.ids);
   if (query.projectId) return withProject(db, access, query.projectId, read);
   return withActor(db, access, read);
 }
 
-async function listRuns(tx: Transaction, access: UserAccess, projectId: string | undefined, cursor: string | null, limit: number): Promise<Page<RunListRecord>> {
+async function listRuns(tx: Transaction, access: UserAccess, projectId: string | undefined, cursor: string | null, limit: number, ids?: string[]): Promise<Page<RunListRecord>> {
   const rows = await tx.select({ run: runs }).from(runs)
     .innerJoin(projects, eq(projects.id, runs.projectId))
     .where(and(
       eq(projects.ownerId, access.userId),
       projectId ? eq(runs.projectId, projectId) : undefined,
+      ids ? inArray(runs.id, ids) : undefined,
       cursor ? lt(runs.id, cursor) : undefined,
     ))
     .orderBy(desc(runs.id))

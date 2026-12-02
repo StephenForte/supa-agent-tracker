@@ -1,12 +1,15 @@
 import type { TrackerDataSource, BrowserAuth } from '../contracts.js';
-import type { Account, LogicalAgent, McpToken, NextStep, Project, ProjectNextSteps, PublicProfile, Run, TokenIssueResult } from '../../domain/types.js';
+import type { Account, McpToken, NextStep, Project, ProjectNextSteps, PublicProfile, Run, TokenIssueResult } from '../../domain/types.js';
 import type { BoardEntry, BoardPage, BoardSummary } from '../../domain/types.js';
 import { emptyPublicProfile } from '../../domain/public/profile.js';
 import { actionFields, HttpError, nullable, pages, segment, write, type HttpClient } from './client.js';
+import { createListCache } from './incremental.js';
 import { createObservable, type Visibility } from './observable.js';
 export function createHttpTracker(client: HttpClient, visibility?: Visibility, onSessionChange: () => void = () => {}): TrackerDataSource {
   const observable = createObservable(visibility);
+  const lists = createListCache(client, observable.clearPolled);
   client.onUnauthorized(path => {
+    lists.reset();
     observable.invalidate('session');
     // Refresh after the original 401 without emitting a second expiry signal
     // or recursively retrying a failed session endpoint.
@@ -48,14 +51,17 @@ export function createHttpTracker(client: HttpClient, visibility?: Visibility, o
   }
   function getSession(notifyUnauthorized = true) {
     return observable.read('session', async () => {
+      const generation = lists.generation();
       const result = await client.request<{ user: { id: string; name: string; email: string; emailVerified: boolean } } | null>('/api/auth/get-session', 'GET', undefined, notifyUnauthorized);
+      if (generation === lists.generation()) lists.identify(result?.user.id ?? null);
       return result ? { ...result.user, demo: false } : null;
     }, false);
   }
   const auth: BrowserAuth = {
     getSession,
     async submit(action, body = {}) {
-      const result = await client.request<unknown>(`/api/auth/${action}`, 'POST', body); onSessionChange(); observable.invalidate('session'); observable.changed(); return result;
+      const result = await client.request<unknown>(`/api/auth/${action}`, 'POST', body); if (['sign-in/email', 'sign-out', 'sign-up/email'].includes(action)) lists.reset();
+      onSessionChange(); observable.invalidate('session'); observable.changed(); return result;
     },
     async verify(token) { await client.request(`/api/auth/verify-email?token=${segment(token)}`); observable.invalidate('session'); observable.changed(); },
   };
@@ -87,8 +93,8 @@ export function createHttpTracker(client: HttpClient, visibility?: Visibility, o
     getProject: id => observable.read(`project:${id}`, () => nullable(() => client.request<Project>(`/api/projects/${segment(id)}`))),
     createProject: input => mutation(() => write<Project>(client, '/api/projects', 'POST', { ...input, ...actionFields() })),
     updateProject: (id, patch, revision) => mutation(() => write<Project>(client, `/api/projects/${segment(id)}`, 'PATCH', { ...patch, expected_revision: revision, ...actionFields() })),
-    listAgents: id => observable.read(`agents:${id ?? ''}`, () => pages<LogicalAgent>(client, `/api/agents${id ? `?project_id=${segment(id)}` : ''}`)),
-    listRuns: id => observable.read(`runs:${id ?? ''}`, async () => (await pages<Omit<Run, 'events'>>(client, `/api/runs${id ? `?project_id=${segment(id)}` : ''}`)).map(run => ({ ...run, events: [] }))),
+    listAgents: id => observable.read(`agents:${id ?? ''}`, () => lists.agents(id)),
+    listRuns: id => observable.read(`runs:${id ?? ''}`, async () => (await lists.runs(id)).map(run => ({ ...run, events: [] }))),
     getRun: id => observable.read(`run:${id}`, () => nullable(() => client.request<Run>(`/api/runs/${segment(id)}`))),
     updateRunMetadata: (id, patch, revision) => mutation(() => write<Run>(client, `/api/runs/${segment(id)}`, 'PATCH', { ...patch, expected_revision: revision, ...actionFields() })),
     closeRun: (id, outcome, reason) => mutation(async () => {
