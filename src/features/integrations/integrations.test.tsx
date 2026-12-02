@@ -32,7 +32,7 @@ describe('integration setup', () => {
     render(<DataProvider sources={{ tracker: sources.tracker, privateNotes }}><RouterProvider router={router} /></DataProvider>);
 
     expect(await screen.findByRole('heading', { level: 1, name: 'Integration setup' })).toBeVisible();
-    expect(screen.getAllByText('Not connected · Not tested')).toHaveLength(6);
+    expect(await screen.findAllByText('Not connected · Not tested')).toHaveLength(6);
     expect(screen.getByText('Production-verified 2026-10-16 (P1-G2, Cursor 3.25.6)')).toBeVisible();
     expect(screen.getByRole('article', { name: 'Cursor' })).toHaveTextContent("Don't sign in. Create a new token here and replace it in the client config.");
     expect(screen.getAllByText('Production-verified 2026-10-16 (P1-G2)')).toHaveLength(2);

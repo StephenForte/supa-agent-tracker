@@ -268,7 +268,7 @@ it('closing a stale run on this page updates the project counts and leaves its n
   await screen.findByRole('heading', { level: 1, name: /Supa dashboard/ });
   const count = screen.getByText('Stale running').closest('div')!;
   expect(within(count).getByText('1')).toBeVisible();
-  expect(screen.getByRole('checkbox', { name: 'Mark done: Inspect the failed sorting run and approve a retry in its harness.' })).not.toBeChecked();
+  expect(await screen.findByRole('checkbox', { name: 'Mark done: Inspect the failed sorting run and approve a retry in its harness.' })).not.toBeChecked();
 });
 
 it('matches execution, work, stale and PR for every seeded run on its project page', async () => {

@@ -124,7 +124,7 @@ describe('dashboard interactions', () => {
 describe('project mutations', () => {
   it('validates fields, creates through the shared source, opens detail, and lists the new project', async () => {
     const { user, sources, router } = mount('/projects/new');
-    await user.click(screen.getByRole('button', { name: 'Create project' }));
+    await user.click(await screen.findByRole('button', { name: 'Create project' }));
     expect(screen.getByLabelText('Name (required)')).toHaveAttribute('aria-invalid', 'true');
     await user.type(screen.getByLabelText('Name (required)'), 'My automation');
     await user.selectOptions(screen.getByLabelText('Project type'), 'automation');
