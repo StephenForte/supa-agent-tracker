@@ -30,9 +30,10 @@ function setup(signedIn = true) {
   return { ...view, seed, fetch, router };
 }
 it('uses exactly the existing seven-second poll and updates the page and badge together without polling sessions', async () => {
-  vi.useFakeTimers();
+  await import('./NeedsMePage');
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   const { seed, fetch, unmount, router } = setup();
-  await act(async () => {});
+  await act(async () => { await vi.dynamicImportSettled(); });
   expect(screen.getByText('3 items need you')).toBeVisible();
   const calls = (path: string) => fetch.mock.calls.filter(([url]) => String(url).split('?')[0] === path).length;
   expect(calls('/api/auth/get-session')).toBe(1);
