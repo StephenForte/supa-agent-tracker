@@ -507,3 +507,13 @@ Every mutation's source must be a check-in made by that credential in that proje
 | `POST /api/projects/:projectId/board/:entryId/reopen` | `expected_revision`, `request_id` | Entry; clears resolution fields; audit `board_entry_reopened`; operation `board_entry_reopen` |
 
 All four owner routes require a browser session; bearer-only requests receive 401, another owner 404. Resolve/reopen with stale revision or an already matching status returns 409 with `details.current`. Mutations replay atomically with one audit row. Unknown input fields are rejected. Board bounds: title 1–200, body/value 0–10,000, task_ref/addressed_to 0–200, resolution 0–2,000 characters; key `^[a-z0-9][a-z0-9._-]{0,63}$`; IDs/request IDs `[A-Za-z0-9._:-]{1,128}`, revisions nonnegative integers. Only state has a key. Resolved rows have resolvedAt and exactly one resolving actor; open rows have all resolution fields null.
+
+## Incremental browser lists
+
+The run and agent list routes accept an optional `changed_since` query. Omitting it retains the existing page body, ordering and cursor. The browser keeps one complete run list and one complete agent list for the signed-in account. Project views filter these lists in memory and share their poll. API clients can also supply a project filter directly.
+
+1. Request `changed_since=start` to load ordinary pages with an additional `ownerId` and decimal-string `token`. Retain the **first** page's token across pagination.
+2. Request `changed_since=<token>` with the same project filter. The response contains `{ ownerId, token, changes }`. Agent changes carry only an ID (agents are insert-only). Run changes carry ID, revision and lastContactAt. During the overlap some version descriptors may repeat.
+3. Fetch missing or changed records with `changed_since=start&ids=<comma-separated IDs>` in batches of at most 50. This uses the normal owner-scoped list representation and pagination. Merge by ID, link newly observed children to cached parents, then advance to the token from step 2 only after all fetches succeed. A changed owner requires a fresh list.
+
+The token is the oldest transaction ID in the database snapshot. The delta scans tuple transaction IDs through the next snapshot's upper bound, including PostgreSQL subtransactions. A transaction open at the boundary stays in the overlap until commit, even if the row timestamps precede the poll by hours. A full 32-bit transaction-ID wrap between polls reconciles version metadata across the collection. Reads always enforce the authenticated owner and optional project scope.

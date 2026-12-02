@@ -13,7 +13,11 @@ HTMLDialogElement.prototype.close = function () { this.open = false; };
 const secret = 'sat_one_time_private_plaintext';
 async function setup(path: string, signedIn = true) {
   const demo = createDemoSources();
-  const projects = await demo.tracker.listProjects(); const runs = await demo.tracker.listRuns(); const agents = await demo.tracker.listAgents();
+  const projects = await demo.tracker.listProjects(); const agents = await demo.tracker.listAgents();
+  // The live close-dialog scenario needs its running target in the Offers project.
+  const runs = (await demo.tracker.listRuns()).map(run => run.id === 'run_4'
+    ? { ...run, projectId: 'prj_offers', agentId: 'agt_offers_1' }
+    : run);
   const account = { ...await demo.tracker.getAccount(), demo: false }; const steps = await demo.tracker.listNextSteps('prj_offers'); const note = await demo.privateNotes.get('prj_offers'); demo.dispose();
   let tokens: unknown[] = []; let authenticated = signedIn;
   const fetch = vi.fn<typeof globalThis.fetch>().mockImplementation(async (input, init) => {
@@ -24,8 +28,9 @@ async function setup(path: string, signedIn = true) {
     else if (path === '/api/auth/sign-out') authenticated = false;
     else if (path === '/api/account') value = account;
     else if (path === '/api/projects?include_archived=true&limit=100') value = { items: projects, nextCursor: null };
-    else if (path.startsWith('/api/agents')) value = { items: agents, nextCursor: null };
-    else if (path.startsWith('/api/runs?') || path === '/api/runs') value = { items: runs.map(run => ({ ...run, events: undefined })), nextCursor: null };
+    else if (/^\/api\/(agents|runs)\?/.test(path) && new URL(path, 'http://test').searchParams.get('changed_since') === '1') value = { ownerId: account.id, token: '1', changes: [] };
+    else if (path.startsWith('/api/agents')) value = { ownerId: account.id, token: '1', items: agents, nextCursor: null };
+    else if (path.startsWith('/api/runs?') || path === '/api/runs') value = { ownerId: account.id, token: '1', items: runs.map(run => ({ ...run, events: undefined })), nextCursor: null };
     else if (path.startsWith('/api/runs/')) value = runs.find(run => run.id === path.split('/')[3]);
     else if (path.endsWith('/next-steps')) value = steps;
     else if (path.endsWith('/private-note')) value = note;

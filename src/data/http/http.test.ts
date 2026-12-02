@@ -44,7 +44,7 @@ describe('HTTP contract adapters', () => {
   });
   it('follows every cursor for all lists, includes archived projects, and never loads run details for a list', async () => {
     const fetch = vi.fn<typeof globalThis.fetch>().mockImplementation(async path => {
-      const url = String(path); return json({ items: [{ id: url.includes('cursor=') ? 'second' : 'first' }], nextCursor: url.includes('cursor=') ? null : 'opaque/next' });
+      const url = String(path); return json({ ownerId: 'u', token: '1', items: [{ id: url.includes('cursor=') ? 'second' : 'first', ...(url.startsWith('/api/agents') ? { projectId: 'p' } : {}) }], nextCursor: url.includes('cursor=') ? null : 'opaque/next' });
     });
     const { tracker } = createHttpSources({ fetch });
     expect((await tracker.listProjects()).map(x => x.id)).toEqual(['first', 'second']);
@@ -66,6 +66,7 @@ describe('HTTP contract adapters', () => {
       const start = Number(url.searchParams.get('cursor') ?? 0);
       const end = start + limit;
       return json({
+        ownerId: 'u', token: '1',
         items: runIds.slice(start, end).map(id => ({ id })),
         nextCursor: end < runIds.length ? String(end) : null,
       });
@@ -74,9 +75,9 @@ describe('HTTP contract adapters', () => {
 
     expect((await tracker.listRuns()).map(run => run.id)).toEqual(runIds);
     expect(fetch.mock.calls.map(([path]) => path)).toEqual([
-      '/api/runs?limit=100',
-      '/api/runs?limit=100&cursor=100',
-      '/api/runs?limit=100&cursor=200',
+      '/api/runs?changed_since=start&limit=100',
+      '/api/runs?changed_since=start&limit=100&cursor=100',
+      '/api/runs?changed_since=start&limit=100&cursor=200',
     ]);
   });
   it('reuses the serialized request_id on a transport retry and creates a fresh id for the next action', async () => {
@@ -110,7 +111,8 @@ describe('HTTP contract adapters', () => {
     const fetch = vi.fn<typeof globalThis.fetch>().mockImplementation(async (path, init) => {
       if (String(path).endsWith('/missing')) return json({ error: {} }, 404);
       if (init?.method === 'POST') { dismissed = true; return json({ id: 'run', revision: 8, workStatus: 'failed' }); }
-      if (path === '/api/runs?limit=100') return json({ items: [{ id: 'run', workStatus: dismissed ? 'failed' : 'blocked' }], nextCursor: null });
+      if (String(path).startsWith('/api/runs?changed_since=start')) return json({ ownerId: 'u', token: '1', items: [{ id: 'run', revision: dismissed ? 8 : 7, workStatus: dismissed ? 'failed' : 'blocked' }], nextCursor: null });
+      if (path === '/api/runs?changed_since=1') return json({ ownerId: 'u', token: '2', changes: [{ id: 'run', revision: 8 }] });
       return json({ id: 'run', revision: 7 });
     });
     const { tracker } = createHttpSources({ fetch });

@@ -156,6 +156,8 @@ export const projectListQuerySchema = z.strictObject({
 });
 
 export const scopedListQuerySchema = z.strictObject({
+  changed_since: z.union([z.literal('start'), z.string().regex(/^\d{1,20}$/)]).optional(),
+  ids: z.string().max(4096).regex(/^[A-Za-z0-9._:-]+(?:,[A-Za-z0-9._:-]+){0,49}$/).optional(),
   ...pageShape,
   project_id: z.string().min(1).max(128).optional(),
 });
