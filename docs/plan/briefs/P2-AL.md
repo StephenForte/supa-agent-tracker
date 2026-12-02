@@ -138,3 +138,38 @@ Return block (these labels, this order; disclosure in the last three fields coun
 The goal below covers CI failures and review-bot findings on this PR only. It does not authorize widening scope,
 weakening checks or settling anything listed as an operator decision.
 /goal keep this PR merge-ready: fix failing CI checks and bot review comments until everything passes.
+
+
+P2-AL ADDENDUM 2 (planner, 2026-12-02) — scoped lists come from the account-wide lists. Part of P2-AL, same PR.
+
+Evidence (production request log, 2026-12-02 22:54:54Z, main 34a7057, one Projects page load)
+  After the account-wide lists, the page sent 28 more list requests at once: GET /api/runs?project_id=… and
+  GET /api/agents?project_id=… for each of 14 projects, plus next-steps and private-note per project. Response
+  times climbed from 14 ms to 2,175 ms and the 7 s poll repeated all of it. Database CPU averaged 0.030–0.042 of
+  its 0.1 cap while the page was open. Planner scratch database (14 projects, 896 runs): the scoped runs and
+  agents lists cost 63–68 ms of database CPU per poll; everything else in the poll together cost 18–21 ms.
+  Callers: src/features/next-steps/NextStepsPreview.tsx line 21 and NextStepsPanel.tsx line 29 (every project
+  card), and src/pages/project-detail/ProjectDetailPage.tsx line 26.
+
+Requirement 6 (added to "What must hold")
+  TrackerDataSource.listRuns(projectId) and listAgents(projectId) in the HTTP data layer return the account-wide
+  list filtered by projectId, as src/data/mock/trackerStore.ts lines 109–110 already do. They send no
+  /api/runs?project_id= or /api/agents?project_id= request. Results, order and types are the same as today for
+  every caller. No caller changes: the three files above stay untouched.
+
+Coverage
+  Assert the request count: with the account-wide lists loaded, any number of listRuns(id) and listAgents(id)
+  calls for different projects sends zero additional list requests, and a later poll cycle sends the same
+  constant number of requests as requirement 1 allows. Assert a scoped result equals the filtered full list,
+  including for a project with no runs.
+
+Trap
+  The scoped observable keys (runs:<id>, agents:<id>) are polled and invalidated separately today. If they keep
+  their own poll or their own cache, a write that refreshes the account-wide list leaves the project card stale,
+  or the cards go on polling. One store, one poll; scoped reads are views of it. Trap e (account boundary)
+  covers these views too.
+
+Unchanged: the server still accepts project_id on both endpoints (MCP and API clients use it); do not remove it.
+Out of scope: next-steps and private-note requests per project (4 ms of database CPU per poll; not worth a change).
+If you think Project detail should keep a scoped fetch, argue it with numbers in your report; do not split the path silently.
+Add to the return block: LIST REQUESTS PER PROJECTS-PAGE LOAD AND PER IDLE POLL, before and after, measured.
