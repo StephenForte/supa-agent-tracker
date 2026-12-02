@@ -93,8 +93,8 @@ export function createHttpTracker(client: HttpClient, visibility?: Visibility, o
     getProject: id => observable.read(`project:${id}`, () => nullable(() => client.request<Project>(`/api/projects/${segment(id)}`))),
     createProject: input => mutation(() => write<Project>(client, '/api/projects', 'POST', { ...input, ...actionFields() })),
     updateProject: (id, patch, revision) => mutation(() => write<Project>(client, `/api/projects/${segment(id)}`, 'PATCH', { ...patch, expected_revision: revision, ...actionFields() })),
-    listAgents: id => observable.read(`agents:${id ?? ''}`, () => lists.agents(id)),
-    listRuns: id => observable.read(`runs:${id ?? ''}`, async () => (await lists.runs(id)).map(run => ({ ...run, events: [] }))),
+    listAgents: id => observable.readList('agents', lists.agents, id),
+    listRuns: id => observable.readList('runs', async () => (await lists.runs()).map(run => ({ ...run, events: [] })), id),
     getRun: id => observable.read(`run:${id}`, () => nullable(() => client.request<Run>(`/api/runs/${segment(id)}`))),
     updateRunMetadata: (id, patch, revision) => mutation(() => write<Run>(client, `/api/runs/${segment(id)}`, 'PATCH', { ...patch, expected_revision: revision, ...actionFields() })),
     closeRun: (id, outcome, reason) => mutation(async () => {

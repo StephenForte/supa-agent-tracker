@@ -1,5 +1,5 @@
 import type { LogicalAgent, Run } from '../../domain/types.js';
-import { segment, SessionExpiredError, type HttpClient } from './client.js';
+import { SessionExpiredError, type HttpClient } from './client.js';
 
 type ListRun = Omit<Run, 'events'>;
 type Row = ListRun | LogicalAgent;
@@ -11,7 +11,7 @@ function incrementalList<T extends Row>(client: HttpClient, path: string, checkO
   merge: (rows: Map<string, T>, changed: T[]) => Map<string, T>) {
   let snapshot: Snapshot<T> | undefined;
   let previous: Promise<unknown> = Promise.resolve();
-  const query = (params: URLSearchParams) => path + (path.includes('?') ? '&' : '?') + params;
+  const query = (params: URLSearchParams) => path + '?' + params;
 
   async function pages(ids?: string[]) {
     const params = new URLSearchParams({ changed_since: 'start', limit: '100' });
@@ -82,41 +82,42 @@ class OwnerChanged extends Error {}
 export function createListCache(client: HttpClient, invalidate: () => void) {
   let epoch = 0;
   let owner: string | null | undefined;
-  const runs = new Map<string, () => Promise<ListRun[]>>();
-  const agents = new Map<string, () => Promise<LogicalAgent[]>>();
+  function accountReaders() {
+    const generation = epoch;
+    function checkOwner(id: string) {
+      if (generation !== epoch) throw new SessionExpiredError();
+      if (!id) throw new Error('List response is missing the account identifier');
+      identify(id);
+      if (generation !== epoch) throw new OwnerChanged();
+    }
+    return {
+      runs: incrementalList(client, '/api/runs', checkOwner, mergeRuns),
+      agents: incrementalList(client, '/api/agents', checkOwner, mergeAgents),
+    };
+  }
+  let readers = accountReaders();
   function reset() {
     epoch++;
     owner = undefined;
-    runs.clear(); agents.clear(); invalidate();
+    readers = accountReaders();
+    invalidate();
   }
   function identify(id: string | null) {
     if (owner !== undefined && owner !== id) reset();
     owner = id;
   }
-  async function read<T extends Row>(table: string, project: string | undefined, lists: Map<string, () => Promise<T[]>>,
-    merge: (rows: Map<string, T>, changed: T[]) => Map<string, T>, retry = true): Promise<T[]> {
-    const key = project ?? '';
+  async function read<T>(load: () => Promise<T>, retry = true): Promise<T> {
     const generation = epoch;
-    let load = lists.get(key);
-    if (!load) {
-      load = incrementalList(client, '/api/' + table + (project ? '?project_id=' + segment(project) : ''), id => {
-        if (generation !== epoch) throw new SessionExpiredError();
-        if (!id) throw new Error('List response is missing the account identifier');
-        identify(id);
-        if (generation !== epoch) throw new OwnerChanged();
-      }, merge);
-      lists.set(key, load);
-    }
     try {
       const rows = await load();
       if (generation !== epoch) throw new SessionExpiredError();
       return rows;
     } catch (error) {
-      if (retry && error instanceof OwnerChanged) return read(table, project, lists, merge, false);
+      if (retry && error instanceof OwnerChanged) return read(load, false);
       throw error;
     }
   }
   return { reset, identify, generation: () => epoch,
-    runs: (project?: string) => read('runs', project, runs, mergeRuns),
-    agents: (project?: string) => read('agents', project, agents, mergeAgents) };
+    runs: () => read(() => readers.runs()),
+    agents: () => read(() => readers.agents()) };
 }

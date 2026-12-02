@@ -510,7 +510,7 @@ All four owner routes require a browser session; bearer-only requests receive 40
 
 ## Incremental browser lists
 
-The run and agent list routes accept an optional `changed_since` query. Omitting it retains the existing page body, ordering and cursor. The browser keeps a separate complete list per account, collection and project filter.
+The run and agent list routes accept an optional `changed_since` query. Omitting it retains the existing page body, ordering and cursor. The browser keeps one complete run list and one complete agent list for the signed-in account. Project views filter these lists in memory and share their poll. API clients can also supply a project filter directly.
 
 1. Request `changed_since=start` to load ordinary pages with an additional `ownerId` and decimal-string `token`. Retain the **first** page's token across pagination.
 2. Request `changed_since=<token>` with the same project filter. The response contains `{ ownerId, token, changes }`. Agent changes carry only an ID (agents are insert-only). Run changes carry ID, revision and lastContactAt. During the overlap some version descriptors may repeat.

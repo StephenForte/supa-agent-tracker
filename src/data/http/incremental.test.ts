@@ -85,3 +85,63 @@ it('discards both lists and rejects an outstanding page after sign-out, sign-in 
   expect(await lists()).toEqual(['c/api/runs', 'c/api/agents']);
   expect(paths.filter(path => path.includes('changed_since=start'))).toHaveLength(2);
 });
+
+it('shares the two account lists with every project view, including scoped-only polls and writes', async () => {
+  vi.useFakeTimers();
+  const paths: URL[] = [];
+  let revision = 1;
+  let owner = 'a';
+  const projects = Array.from({ length: 14 }, (_, i) => 'p' + i);
+  const { tracker } = createHttpSources({ fetch: async input => {
+    const url = new URL(String(input), 'http://test');
+    if (url.pathname === '/api/projects') { revision++; return json({ id: 'saved' }); }
+    if (url.pathname === '/api/auth/sign-out') { owner = ''; return json({}); }
+    if (url.pathname === '/api/auth/sign-in/email') { owner = 'b'; return json({}); }
+    if (url.pathname === '/api/account') return json({}, 401);
+    if (url.pathname === '/api/auth/get-session') return json(owner ? { user: { id: owner } } : null);
+    paths.push(url);
+    if (!owner) return json({}, 401);
+    const runs = url.pathname === '/api/runs';
+    const rows = [0, 1, 0].map((project, i) => ({
+      projectId: 'p' + project, id: owner + i, ...(runs ? { revision, childRunIds: [] } : { name: 'agent' + i }),
+    }));
+    const ids = url.searchParams.get('ids');
+    if (url.searchParams.get('changed_since') === 'start') {
+      const project = url.searchParams.get('project_id');
+      return page(owner, rows.filter(row => (!ids || ids.split(',').includes(row.id)) && (!project || row.projectId === project)));
+    }
+    return json({ ownerId: owner, token: '1', changes: runs && revision > 1 ? rows.map(({ id }) => ({ id, revision })) : [] });
+  } });
+  const read = (id?: string) => Promise.all([tracker.listRuns(id), tracker.listAgents(id)]);
+  const [runs, agents] = await read();
+  expect(paths).toHaveLength(2);
+  for (const projectId of projects) {
+    const [scopedRuns, scopedAgents] = await read(projectId);
+    expect(scopedRuns).toEqual(runs.filter(row => row.projectId === projectId));
+    expect(scopedAgents).toEqual(agents.filter(row => row.projectId === projectId));
+  }
+  expect(paths).toHaveLength(2); // Includes empty projects, even without a store subscriber.
+  const stop = tracker.subscribe(() => {});
+  const releases = projects.map(id => tracker.observe!(() => read(id)));
+  try {
+    await read('p0');
+    expect(paths).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(7000);
+    expect(paths).toHaveLength(4);
+    await tracker.createProject({} as never);
+    const [updated] = await read('p0');
+    expect(updated.map(row => row.revision)).toEqual([2, 2]);
+    expect(paths).toHaveLength(7); // Two deltas plus one run hydration.
+    expect(paths.every(url => !url.searchParams.has('project_id'))).toBe(true);
+  } finally { releases.forEach(release => release()); stop(); }
+  await tracker.auth!.submit('sign-out');
+  await expect(tracker.listRuns('p0')).rejects.toThrow('session has expired');
+  await tracker.auth!.submit('sign-in/email');
+  expect((await read('p0')).map(list => list.map(row => row.id))).toEqual([['b0', 'b2'], ['b0', 'b2']]);
+  expect(paths).toHaveLength(10);
+  owner = 'c';
+  await expect(tracker.getAccount()).rejects.toThrow('session has expired');
+  expect((await read('p0')).map(list => list.map(row => row.id))).toEqual([['c0', 'c2'], ['c0', 'c2']]);
+  expect(paths).toHaveLength(12);
+  expect(paths.every(url => !url.searchParams.has('project_id'))).toBe(true);
+});

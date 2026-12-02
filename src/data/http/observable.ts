@@ -7,7 +7,20 @@ export function createObservable(visibility: Visibility | undefined = (globalThi
   const queries = new Map<() => Promise<unknown>, { value?: string; references: number }>();
   // Event-driven reads survive ordinary data polling and writes.
   const unpolled = new Set<string>();
-  const cache = new Map<string, Promise<unknown>>();
+  const cache = new Map<string, { promise: Promise<unknown>; settled: boolean }>();
+  function cached<T>(key: string, load: () => Promise<T>): Promise<T> {
+    const existing = cache.get(key);
+    if (existing) return existing.promise as Promise<T>;
+    const entry = { promise: load(), settled: false };
+    cache.set(key, entry);
+    return entry.promise.then(value => {
+      entry.settled = true;
+      return value;
+    }, error => {
+      if (cache.get(key) === entry) cache.delete(key);
+      throw error;
+    });
+  }
   const visible = () => !visibility || visibility.visibilityState === 'visible';
   const notify = () => { revision++; listeners.forEach(listener => listener()); };
   const clearPolled = () => { for (const key of cache.keys()) if (!unpolled.has(key)) cache.delete(key); };
@@ -57,9 +70,14 @@ export function createObservable(visibility: Visibility | undefined = (globalThi
     read<T>(key: string, load: () => Promise<T>, poll = true): Promise<T> {
       if (!poll) unpolled.add(key);
       if (!listeners.size) return load().then(value => structuredClone(value));
-      let result = cache.get(key);
-      if (!result) { result = load(); cache.set(key, result); }
-      return result.then(value => structuredClone(value as T), error => { if (cache.get(key) === result) cache.delete(key); throw error; });
+      return cached(key, load).then(value => structuredClone(value));
+    },
+    async readList<T extends { projectId: string }>(key: string, load: () => Promise<T[]>, projectId?: string): Promise<T[]> {
+      // A standalone full read refreshes; project views share its snapshot. Subscribed
+      // readers refresh together when the poll, tab return or a write clears this key.
+      if (!listeners.size && !projectId && cache.get(key)?.settled) cache.delete(key);
+      const all = await cached(key, load);
+      return structuredClone(projectId ? all.filter(row => row.projectId === projectId) : all);
     },
     invalidate(key: string) { cache.delete(key); },
     changed() {

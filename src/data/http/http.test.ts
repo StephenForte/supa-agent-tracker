@@ -44,7 +44,7 @@ describe('HTTP contract adapters', () => {
   });
   it('follows every cursor for all lists, includes archived projects, and never loads run details for a list', async () => {
     const fetch = vi.fn<typeof globalThis.fetch>().mockImplementation(async path => {
-      const url = String(path); return json({ ownerId: 'u', token: '1', items: [{ id: url.includes('cursor=') ? 'second' : 'first' }], nextCursor: url.includes('cursor=') ? null : 'opaque/next' });
+      const url = String(path); return json({ ownerId: 'u', token: '1', items: [{ id: url.includes('cursor=') ? 'second' : 'first', ...(url.startsWith('/api/agents') ? { projectId: 'p' } : {}) }], nextCursor: url.includes('cursor=') ? null : 'opaque/next' });
     });
     const { tracker } = createHttpSources({ fetch });
     expect((await tracker.listProjects()).map(x => x.id)).toEqual(['first', 'second']);
