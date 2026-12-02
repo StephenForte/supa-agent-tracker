@@ -188,6 +188,8 @@ describe('user REST API', () => {
       await writer.query(`insert into runs (id, project_id, agent_id, title, workload_type, parent_run_id, updated_at, last_contact_at)
         values ('poll-child',$1,$2,'Late child','coding','poll-1',now()-interval '1 day',now()-interval '1 day')`, [project.id, agent.id]);
       await writer.query('release savepoint nested_writer');
+      // Advance the committed horizon past the still-invisible child transaction.
+      await pool.query('select pg_current_xact_id()');
       expect(await cycle()).toMatchObject({ requests: 2, records: [] });
       await writer.query('commit');
     } finally {
