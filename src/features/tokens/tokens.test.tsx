@@ -68,7 +68,7 @@ describe('MCP tokens', () => {
   it('shows last used for tok_1, Never for tok_2, and masked values', async () => {
     const { sources } = renderTokens();
     expect(await screen.findByRole('heading', { level: 1, name: 'MCP tokens' })).toBeVisible();
-    const first = screen.getByRole('article', { name: 'Demo coding client tok_1' });
+    const first = await screen.findByRole('article', { name: 'Demo coding client tok_1' });
     const second = screen.getByRole('article', { name: 'Demo weather bot tok_2' });
     expect(within(first).getByText('Active')).toBeVisible();
     expect(within(first).getByText('Offers workspace')).toBeVisible();
