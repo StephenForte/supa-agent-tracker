@@ -51,9 +51,33 @@ describe('HTTP contract adapters', () => {
     expect((await tracker.listAgents('p')).map(x => x.id)).toEqual(['first', 'second']);
     expect(await tracker.listRuns()).toEqual([{ id: 'first', events: [] }, { id: 'second', events: [] }]);
     expect(fetch).toHaveBeenCalledTimes(6);
-    expect(fetch.mock.calls[0]![0]).toBe('/api/projects?include_archived=true');
-    expect(fetch.mock.calls[1]![0]).toBe('/api/projects?include_archived=true&cursor=opaque%2Fnext');
+    expect(String(fetch.mock.calls[0]![0]).replace('&limit=100', '')).toBe('/api/projects?include_archived=true');
+    expect(String(fetch.mock.calls[1]![0]).replace('&limit=100', '')).toBe('/api/projects?include_archived=true&cursor=opaque%2Fnext');
+    for (const [path] of fetch.mock.calls) {
+      expect(new URL(String(path), 'https://tracker.example').searchParams.getAll('limit')).toEqual(['100']);
+    }
     expect(fetch.mock.calls.map(call => call[0]).filter(url => String(url).startsWith('/api/runs/'))).toEqual([]);
+  });
+  it('reads 250 runs in three requests using the page limit on every request', async () => {
+    const runIds = Array.from({ length: 250 }, (_, index) => String(index));
+    const fetch = vi.fn<typeof globalThis.fetch>().mockImplementation(async path => {
+      const url = new URL(String(path), 'https://tracker.example');
+      const limit = Number(url.searchParams.get('limit') ?? 50);
+      const start = Number(url.searchParams.get('cursor') ?? 0);
+      const end = start + limit;
+      return json({
+        items: runIds.slice(start, end).map(id => ({ id })),
+        nextCursor: end < runIds.length ? String(end) : null,
+      });
+    });
+    const { tracker } = createHttpSources({ fetch });
+
+    expect((await tracker.listRuns()).map(run => run.id)).toEqual(runIds);
+    expect(fetch.mock.calls.map(([path]) => path)).toEqual([
+      '/api/runs?limit=100',
+      '/api/runs?limit=100&cursor=100',
+      '/api/runs?limit=100&cursor=200',
+    ]);
   });
   it('reuses the serialized request_id on a transport retry and creates a fresh id for the next action', async () => {
     const fetch = vi.fn<typeof globalThis.fetch>().mockRejectedValueOnce(new TypeError('connection lost')).mockImplementation(async () => json({ id: 'p' }));
@@ -86,7 +110,7 @@ describe('HTTP contract adapters', () => {
     const fetch = vi.fn<typeof globalThis.fetch>().mockImplementation(async (path, init) => {
       if (String(path).endsWith('/missing')) return json({ error: {} }, 404);
       if (init?.method === 'POST') { dismissed = true; return json({ id: 'run', revision: 8, workStatus: 'failed' }); }
-      if (path === '/api/runs') return json({ items: [{ id: 'run', workStatus: dismissed ? 'failed' : 'blocked' }], nextCursor: null });
+      if (path === '/api/runs?limit=100') return json({ items: [{ id: 'run', workStatus: dismissed ? 'failed' : 'blocked' }], nextCursor: null });
       return json({ id: 'run', revision: 7 });
     });
     const { tracker } = createHttpSources({ fetch });

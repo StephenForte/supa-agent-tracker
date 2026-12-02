@@ -60,8 +60,10 @@ export const actionFields = () => ({ request_id: globalThis.crypto.randomUUID() 
 export const segment = (value: string) => encodeURIComponent(value);
 export async function pages<T>(client: HttpClient, path: string): Promise<T[]> {
   const items: T[] = []; let cursor: string | null = null; const seen = new Set<string>();
+  const listUrl = `${path}${path.includes('?') ? '&' : '?'}limit=100`;
   do {
-    const page: { items: T[]; nextCursor: string | null } = await client.request(`${path}${cursor === null ? '' : `${path.includes('?') ? '&' : '?'}cursor=${encodeURIComponent(cursor)}`}`);
+    const url = cursor === null ? listUrl : `${listUrl}&cursor=${encodeURIComponent(cursor)}`;
+    const page: { items: T[]; nextCursor: string | null } = await client.request(url);
     items.push(...page.items); cursor = page.nextCursor;
     if (cursor !== null) { if (seen.has(cursor)) throw new Error('The server returned a repeated page cursor'); seen.add(cursor); }
   } while (cursor !== null);
