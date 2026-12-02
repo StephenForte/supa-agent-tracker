@@ -13,7 +13,11 @@ HTMLDialogElement.prototype.close = function () { this.open = false; };
 const secret = 'sat_one_time_private_plaintext';
 async function setup(path: string, signedIn = true) {
   const demo = createDemoSources();
-  const projects = await demo.tracker.listProjects(); const runs = await demo.tracker.listRuns(); const agents = await demo.tracker.listAgents();
+  const projects = await demo.tracker.listProjects(); const agents = await demo.tracker.listAgents();
+  // The live close-dialog scenario needs its running target in the Offers project.
+  const runs = (await demo.tracker.listRuns()).map(run => run.id === 'run_4'
+    ? { ...run, projectId: 'prj_offers', agentId: 'agt_offers_1' }
+    : run);
   const account = { ...await demo.tracker.getAccount(), demo: false }; const steps = await demo.tracker.listNextSteps('prj_offers'); const note = await demo.privateNotes.get('prj_offers'); demo.dispose();
   let tokens: unknown[] = []; let authenticated = signedIn;
   const fetch = vi.fn<typeof globalThis.fetch>().mockImplementation(async (input, init) => {
