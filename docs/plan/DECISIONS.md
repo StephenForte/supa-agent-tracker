@@ -467,3 +467,17 @@ Status: **Confirmed by operator (2026-12-02)**, from the Cloud BBS planner's rep
 - Rollout: the deploy restarts the server; afterwards every client's stale session id is accepted, so Cursor should recover without a reconnect. Planner checks Render logs for /mcp 404s after the deploy.
 - Not addressed: Codex's session churn (about 14 sessions in 52 s at 18:24–18:25 drew 12 × 429). Its GETs and DELETEs become cheap 405s but still count toward the limit.
 - Task: P2-AI.
+
+
+### D-054 — Speed comes from fewer round trips first; a Render plan change waits for evidence
+Status: **Planner, from operator request (2026-12-02)**: "the site will need to speed up a bit … suggest performance enhancements and only then a Render bump." Operator approved planning the wave the same day. Operator may overrule.
+- Evidence (Render metrics, 2026-11-25 → 12-02): app CPU peak 0.005 of 0.5 (15-minute buckets), memory about 107 of 512 MB; database CPU about 0.008 of 0.1, memory about 60 of 256 MB, 1–2 connections. Neither service is near a limit.
+- Cause (request log 2026-12-02 17:01:13–17:01:22 UTC, one browser): one Projects page load made 19 sequential `/api/runs` pages (about 900 runs, 254 KB) and 6 `/api/agents` pages, 2.05 s end to end at about 17 ms of server time per page; the 7-second poller (src/data/http/observable.ts) then repeated all 27 requests (2.07 s). `pages()` walks every cursor at the default 50 per page, and ProjectsPage, AgentsPage and Needs me call `listRuns()` unfiltered. The cost grows with run history.
+- Also measured: hashed files under `/assets/` are served `cache-control: public, max-age=0`; the app is one 466,741-byte entry script (139,887 with brotli) on every route.
+- Decision 1 (P2-AK): the browser asks for `limit=100`; `/assets/*` becomes `immutable` for a year; index.html and the SPA fallback stay revalidated. A missing `/assets/*` file must never get a long lifetime.
+- Decision 2 (P2-AL): runs and agents sync incrementally. `GET /api/runs` and `GET /api/agents` gain an additive changed-since parameter driven by a server-issued token; without it they answer as before. `TrackerDataSource.listRuns/listAgents` keep returning all records (the T0-01 contract stands), so no page changes. The change test must include `last_contact_at` (heartbeat writes nothing else), cover a parent whose child list changed, and tolerate late commits. The cached lists are per account and must be dropped on any session change.
+- Decision 3 (P2-AM): each page in src/app/routes.tsx loads as its own chunk. This edits a file D-007 froze: paths, order and guards stay; only element loading changes. A failed chunk load must be recoverable.
+- Not decided, held back: lock-free owner reads. Browser GETs take `FOR UPDATE` on the project row through `withProject` (server/repo/access.ts), so they queue with agent writes. The planner has no measurement that this costs users time (the 2026-10-17 burst latencies were agent writes), so no task is dispatched. It needs a lock-wait measurement first and would amend the lock-order rule in access.ts.
+- Not decided: old runs still load once per tab. Windowing or archiving history is a product change and waits for the operator.
+- Render: no web-service change. If burst latency is still high after P2-AL, the database's 0.1 CPU is the first limit to test, by measurement, before any plan change.
+- Tasks: P2-AK, P2-AL, P2-AM.
