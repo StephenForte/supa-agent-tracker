@@ -72,9 +72,14 @@ describe('startup statistics refresh', () => {
     expect(log.info).not.toHaveBeenCalled();
   });
 
-  it('releases its connection on shutdown while analyze waits on a table lock', async () => {
+  it.each([
+    { event: 'shutdown', shutdown: true, warnings: [] },
+    { event: 'connection loss', shutdown: false, warnings: [['statistics refresh failed']] },
+  ])('releases its connection on $event while analyze waits on a table lock', async ({ shutdown, warnings }) => {
     const lockingClient = await pool.connect();
     const refreshPool = createPool(scratch.connectionString);
+    const poolError = vi.fn();
+    refreshPool.on('error', poolError);
     const controller = new AbortController();
     const log = { info: vi.fn(), warn: vi.fn() };
     let refresh: Promise<void> | undefined;
@@ -82,19 +87,29 @@ describe('startup statistics refresh', () => {
       await lockingClient.query('BEGIN');
       await lockingClient.query('LOCK TABLE public.projects IN SHARE MODE');
       refresh = refreshStatistics(refreshPool, log, controller.signal);
+      let backendPid: number | undefined;
       await expect.poll(async () => {
-        const { rowCount } = await lockingClient.query(`
-          SELECT 1 FROM pg_catalog.pg_locks
-          WHERE relation = 'public.projects'::regclass AND mode = 'ShareUpdateExclusiveLock' AND NOT granted
+        const { rows } = await lockingClient.query<{ pid: number }>(`
+          SELECT pid FROM pg_catalog.pg_locks
+          WHERE database = (SELECT oid FROM pg_catalog.pg_database WHERE datname = current_database())
+            AND relation = 'public.projects'::regclass AND mode = 'ShareUpdateExclusiveLock' AND NOT granted
         `);
-        return rowCount;
-      }, { timeout: 3000 }).toBe(1);
+        backendPid = rows[0]?.pid;
+        return backendPid;
+      }, { timeout: 3000 }).toBeTypeOf('number');
 
-      controller.abort();
+      if (shutdown) {
+        controller.abort();
+      } else {
+        const { rows } = await lockingClient.query<{ terminated: boolean }>(
+          'SELECT pg_terminate_backend($1) AS terminated', [backendPid],
+        );
+        expect(rows[0]?.terminated).toBe(true);
+      }
       await refresh;
       expect(refreshPool.totalCount).toBe(0);
       expect(log.info).not.toHaveBeenCalled();
-      expect(log.warn).not.toHaveBeenCalled();
+      expect(log.warn.mock.calls).toEqual(warnings);
     } finally {
       controller.abort();
       try {
@@ -105,5 +120,6 @@ describe('startup statistics refresh', () => {
         await refreshPool.end();
       }
     }
+    expect(poolError).not.toHaveBeenCalled();
   });
 });

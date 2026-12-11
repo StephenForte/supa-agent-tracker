@@ -13,13 +13,18 @@ export async function refreshStatistics(
   const startedAt = performance.now();
   try {
     const client = await pool.connect();
-    let discarded = false;
-    const cancel = () => {
-      // Discard the connection so pool.end() can finish even if ANALYZE is waiting on a lock.
-      discarded = true;
-      client.release(true);
+    let released = false;
+    const release = (discard: boolean) => {
+      if (released) return;
+      released = true;
+      client.release(discard);
     };
-    signal?.addEventListener('abort', cancel, { once: true });
+    // A checked-out pg client also emits socket errors separately from query rejections.
+    const discard = () => release(true);
+    client.on('error', discard);
+    // Closing the refresh connection lets pool.end() finish even during a lock wait.
+    signal?.addEventListener('abort', discard, { once: true });
+    let succeeded = false;
     try {
       if (signal?.aborted) return;
       const { rows } = await client.query<{ name: string }>(`
@@ -32,9 +37,11 @@ export async function refreshStatistics(
       if (rows.length > 0) {
         await client.query(`ANALYZE ${rows.map(({ name }) => name).join(', ')}`);
       }
+      succeeded = true;
     } finally {
-      signal?.removeEventListener('abort', cancel);
-      if (!discarded) client.release();
+      signal?.removeEventListener('abort', discard);
+      client.removeListener('error', discard);
+      release(!succeeded);
     }
   } catch {
     if (!signal?.aborted) log.warn('statistics refresh failed');
