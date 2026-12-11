@@ -6,6 +6,7 @@ import { ConfigError, loadConfig } from './config.js';
 import { createDb } from './db/client.js';
 import { runMigrations } from './db/migrate.js';
 import { createPool } from './db/pool.js';
+import { refreshStatistics } from './db/refresh-statistics.js';
 import { createEmailSender } from './email/index.js';
 import { migrationsDir, spaRoot } from './paths.js';
 import { startIdempotencyRetention } from './repo/idempotency-retention.js';
@@ -56,10 +57,12 @@ const alerts = startAlertDigest({
   publicUrl: config.publicUrl,
 });
 
+const statisticsAbort = new AbortController();
 let shuttingDown = false;
 async function shutdown(): Promise<void> {
   if (shuttingDown) return;
   shuttingDown = true;
+  statisticsAbort.abort();
   alerts.stop();
   retention.stop();
   await app.close();
@@ -72,3 +75,7 @@ process.on('SIGINT', () => {
 process.on('SIGTERM', () => {
   shutdown().then(() => process.exit(0), () => process.exit(1));
 });
+
+if (config.migrateOnBoot) {
+  void refreshStatistics(pool, app.log, statisticsAbort.signal);
+}
