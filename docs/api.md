@@ -270,12 +270,19 @@ optional nullable `successCount`, `failureCount`, ISO `lastUsedAt`, and optional
 int32 and success + failure cannot exceed calls. Missing rows mean no telemetry,
 never zero. Unknown fields are rejected. JSON bodies retain the global 1 MiB cap.
 
-The single-instance in-memory limiter permits **120 authenticated HTTP requests per
-credential per fixed 60-second window**, including initialization and notifications.
-It returns HTTP 429 `rate_limited` and `Retry-After: 60`; limits reset on restart.
-It is a workload bound for the current single Render instance, not a distributed
-limit. Request logs for token/MCP routes omit URLs,
-headers and bodies so URL query credentials cannot leak through logging.
+MCP limits are in memory per process and reset on restart. The per-credential
+limit is **120 authenticated HTTP requests per fixed 60-second window**, including
+initialization and notifications. Excess requests receive HTTP 429 `rate_limited`
+with `Retry-After: 60`.
+
+After **20 rejected well-formed bearers per client IP in a fixed 60-second window**,
+every well-formed bearer from that address, including a valid one, receives HTTP
+429 `rate_limited` with `Retry-After: 60` until the window ends. Client IP comes
+from `request.ip` using the configured `TRUST_PROXY_HOPS`. With **4 bearer
+authentications in flight** across all IPs, additional well-formed bearers receive
+HTTP 429 `rate_limited` with `Retry-After: 1`. Missing or malformed bearers
+continue to receive the HTTP 401 challenge. Request logs for token/MCP routes omit
+URLs, headers and bodies so URL query credentials cannot leak through logging.
 ## Projects, agents and runs
 
 P1-C2. All of these routes use `requireUser`. Another user's project, agent or run is `404 not_found` with no `details` and no write. A successful body uses the field names and nesting in `src/domain/types.ts` (`Project`, `LogicalAgent`, `Run`, `RunEvent`, `PrReference`, `ToolAggregate`) so a later HTTP client can map them without renaming. `WriteResult` is not a response envelope: `2xx` is the resource, and `409 conflict` puts that resource at `error.details.current`. `GET` of a missing id is `404`, which a client can treat as the contract's `null`.
