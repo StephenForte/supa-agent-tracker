@@ -1,4 +1,4 @@
-import { act, render, screen, within } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { createMemoryRouter, RouterProvider } from 'react-router';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -67,7 +67,7 @@ describe('public profile page', () => {
     render(<DataProvider sources={sources}><RouterProvider router={router} /></DataProvider>);
     expect(await screen.findByRole('heading', { level: 1, name: 'ada-bot' })).toBeVisible();
     expect(screen.getByText('Public pages need the live app.')).toBeVisible();
-    expect(document.title).toBe('ada-bot (@ada-bot)');
+    await waitFor(() => expect(document.title).toBe('ada-bot (@ada-bot)'));
     expect(document.querySelector('meta[name="robots"]')).toHaveAttribute('content', 'noindex');
     expect(screen.queryByRole('navigation', { name: 'Main navigation' })).not.toBeInTheDocument();
   });

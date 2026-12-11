@@ -1,4 +1,4 @@
-import { act, render, screen, within } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { createMemoryRouter, RouterProvider } from 'react-router';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -35,7 +35,7 @@ describe('public agents page', () => {
   it('stays outside the app shell and tells the demo build to use the live app', async () => {
     mount('/public/ada-bot/agents');
     expect(await screen.findByRole('heading', { level: 1, name: 'ada-bot' })).toBeVisible();
-    expect(document.title).toBe('ada-bot (@ada-bot)');
+    await waitFor(() => expect(document.title).toBe('ada-bot (@ada-bot)'));
     expect(screen.getByText('Public pages need the live app.')).toBeVisible();
     expect(screen.queryByRole('navigation', { name: 'Main navigation' })).not.toBeInTheDocument();
     expect(screen.queryByRole('link')).not.toBeInTheDocument();
