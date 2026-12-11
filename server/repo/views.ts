@@ -1,4 +1,5 @@
 import { and, desc, eq, inArray, lt, sql } from 'drizzle-orm';
+import type { ListSnapshotTiming } from '../app/list-snapshot-timing.js';
 import { pageItems, PaginationError, parseCollectionPageQuery, type Page } from '../app/pagination.js';
 import { agents, projects, pullRequestRefs, runs, toolUsageAggregates, userAvatars, users } from '../db/schema.js';
 import { AccessError, requireUser, withActor, withProject, type Database, type Transaction, type UserAccess } from './access.js';
@@ -92,48 +93,76 @@ export async function listUserAgents(
   db: Database,
   access: UserAccess,
   query: ListQuery & { changedSince?: string } = {},
+  timing?: ListSnapshotTiming,
 ): Promise<Page<AgentRow>> {
   requireUser(access);
   const { cursor, limit } = parseCollectionPageQuery(query);
-  const read = (tx: Transaction) => listAgents(tx, access, query.projectId, cursor, limit, query.ids);
-  if (query.projectId) return withProject(db, access, query.projectId, read);
-  return withActor(db, access, read);
+  const read = (tx: Transaction) => listAgents(tx, access, query.projectId, cursor, limit, query.ids, timing);
+  const started = timing ? performance.now() : 0;
+  const page = query.projectId ? withProject(db, access, query.projectId, read) : withActor(db, access, read);
+  if (!timing) return page;
+  const result = await page;
+  timing.listTransactionMs = performance.now() - started;
+  return result;
 }
 
-async function listAgents(tx: Transaction, access: UserAccess, projectId: string | undefined, cursor: string | null, limit: number, ids?: string[]): Promise<Page<AgentRow>> {
+async function listAgents(
+  tx: Transaction, access: UserAccess, projectId: string | undefined, cursor: string | null, limit: number,
+  ids: string[] | undefined, timing: ListSnapshotTiming | undefined,
+): Promise<Page<AgentRow>> {
   const afterId = cursor ? decodeIdCursor(cursor) : null;
   let boundary: ReturnType<typeof sql> | undefined;
   if (afterId) {
-    const [anchor] = await tx.select({ name: agents.name }).from(agents)
+    const query = tx.select({ name: agents.name }).from(agents)
       .innerJoin(projects, eq(projects.id, agents.projectId))
       .where(and(eq(agents.id, afterId), eq(projects.ownerId, access.userId), projectId ? eq(agents.projectId, projectId) : undefined));
+    const started = timing ? performance.now() : 0;
+    const [anchor] = await query;
+    timing?.statement('agentAnchorMs', started);
     if (!anchor) throw new PaginationError('cursor is invalid');
     boundary = sql`(${agents.name}, ${agents.id}) > (${anchor.name}, ${afterId})`;
   }
-  const rows = await tx.select({ agent: agents }).from(agents)
+  const query = tx.select({ agent: agents }).from(agents)
     .innerJoin(projects, eq(projects.id, agents.projectId))
     .where(and(eq(projects.ownerId, access.userId), projectId ? eq(agents.projectId, projectId) : undefined, ids ? inArray(agents.id, ids) : undefined, boundary))
     .orderBy(agents.name, agents.id)
     .limit(limit + 1);
+  const started = timing ? performance.now() : 0;
+  const rows = await query;
+  if (timing) {
+    timing.statement('agentsMs', started);
+    timing.rows = rows.length;
+  }
+  const mapStarted = timing ? performance.now() : 0;
   const page = pageItems(rows, limit, (row) => encodeIdCursor(row.agent.id));
-  return { items: page.items.map((row) => row.agent), nextCursor: page.nextCursor };
+  const result = { items: page.items.map((row) => row.agent), nextCursor: page.nextCursor };
+  timing?.mapped(mapStarted);
+  return result;
 }
 
 export async function listUserRuns(
   db: Database,
   access: UserAccess,
   query: ListQuery & { changedSince?: string } = {},
+  timing?: ListSnapshotTiming,
 ): Promise<Page<RunListRecord>> {
   requireUser(access);
   const { cursor, limit } = parseCollectionPageQuery(query);
   if (cursor && !/^[A-Za-z0-9-]{1,128}$/.test(cursor)) throw new PaginationError('cursor is invalid');
-  const read = (tx: Transaction) => listRuns(tx, access, query.projectId, cursor, limit, query.ids);
-  if (query.projectId) return withProject(db, access, query.projectId, read);
-  return withActor(db, access, read);
+  const read = (tx: Transaction) => listRuns(tx, access, query.projectId, cursor, limit, query.ids, timing);
+  const started = timing ? performance.now() : 0;
+  const page = query.projectId ? withProject(db, access, query.projectId, read) : withActor(db, access, read);
+  if (!timing) return page;
+  const result = await page;
+  timing.listTransactionMs = performance.now() - started;
+  return result;
 }
 
-async function listRuns(tx: Transaction, access: UserAccess, projectId: string | undefined, cursor: string | null, limit: number, ids?: string[]): Promise<Page<RunListRecord>> {
-  const rows = await tx.select({ run: runs }).from(runs)
+async function listRuns(
+  tx: Transaction, access: UserAccess, projectId: string | undefined, cursor: string | null, limit: number,
+  ids: string[] | undefined, timing: ListSnapshotTiming | undefined,
+): Promise<Page<RunListRecord>> {
+  const query = tx.select({ run: runs }).from(runs)
     .innerJoin(projects, eq(projects.id, runs.projectId))
     .where(and(
       eq(projects.ownerId, access.userId),
@@ -143,9 +172,19 @@ async function listRuns(tx: Transaction, access: UserAccess, projectId: string |
     ))
     .orderBy(desc(runs.id))
     .limit(limit + 1);
+  const started = timing ? performance.now() : 0;
+  const rows = await query;
+  if (timing) {
+    timing.statement('runsMs', started);
+    timing.rows = rows.length;
+  }
+  const pageStarted = timing ? performance.now() : 0;
   const page = pageItems(rows.map((row) => row.run), limit, (run) => run.id);
-  const attached = await attachments(tx, access, page.items.map((run) => run.id));
-  return {
+  const idsOnPage = page.items.map((run) => run.id);
+  timing?.mapped(pageStarted);
+  const attached = await attachments(tx, access, idsOnPage, timing);
+  const mapStarted = timing ? performance.now() : 0;
+  const result = {
     items: page.items.map((run) => ({
       run,
       prReferences: attached.prs.get(run.id) ?? [],
@@ -154,45 +193,71 @@ async function listRuns(tx: Transaction, access: UserAccess, projectId: string |
     })),
     nextCursor: page.nextCursor,
   };
+  timing?.mapped(mapStarted);
+  return result;
 }
 
-async function attachments(tx: Transaction, access: UserAccess, runIds: readonly string[]) {
+async function attachments(tx: Transaction, access: UserAccess, runIds: readonly string[], timing?: ListSnapshotTiming) {
   const prs = new Map<string, PrRow[]>();
   const tools = new Map<string, ToolRow[]>();
   const children = new Map<string, string[]>();
   if (runIds.length === 0) return { prs, tools, children };
   const ids = [...runIds];
   const owned = and(eq(projects.ownerId, access.userId), inArray(runs.id, ids));
-  const prRows = await tx.select({ pr: pullRequestRefs }).from(pullRequestRefs)
+  const prQuery = tx.select({ pr: pullRequestRefs }).from(pullRequestRefs)
     .innerJoin(runs, eq(runs.id, pullRequestRefs.runId))
     .innerJoin(projects, eq(projects.id, runs.projectId))
     .where(owned)
     .orderBy(desc(pullRequestRefs.primary), pullRequestRefs.repositoryName, pullRequestRefs.number);
+  const prStarted = timing ? performance.now() : 0;
+  const prRows = await prQuery;
+  if (timing) {
+    timing.statement('prMs', prStarted);
+    timing.prRows = prRows.length;
+  }
+  const prMapStarted = timing ? performance.now() : 0;
   for (const row of prRows) {
     const list = prs.get(row.pr.runId) ?? [];
     list.push(row.pr);
     prs.set(row.pr.runId, list);
   }
-  const toolRows = await tx.select({ tool: toolUsageAggregates }).from(toolUsageAggregates)
+  timing?.mapped(prMapStarted);
+  const toolQuery = tx.select({ tool: toolUsageAggregates }).from(toolUsageAggregates)
     .innerJoin(runs, eq(runs.id, toolUsageAggregates.runId))
     .innerJoin(projects, eq(projects.id, runs.projectId))
     .where(owned)
     .orderBy(toolUsageAggregates.name, toolUsageAggregates.source);
+  const toolStarted = timing ? performance.now() : 0;
+  const toolRows = await toolQuery;
+  if (timing) {
+    timing.statement('toolMs', toolStarted);
+    timing.toolRows = toolRows.length;
+  }
+  const toolMapStarted = timing ? performance.now() : 0;
   for (const row of toolRows) {
     const list = tools.get(row.tool.runId) ?? [];
     list.push(row.tool);
     tools.set(row.tool.runId, list);
   }
-  const childRows = await tx.select({ id: runs.id, parentRunId: runs.parentRunId }).from(runs)
+  timing?.mapped(toolMapStarted);
+  const childQuery = tx.select({ id: runs.id, parentRunId: runs.parentRunId }).from(runs)
     .innerJoin(projects, eq(projects.id, runs.projectId))
     .where(and(eq(projects.ownerId, access.userId), inArray(runs.parentRunId, ids)))
     .orderBy(runs.id);
+  const childStarted = timing ? performance.now() : 0;
+  const childRows = await childQuery;
+  if (timing) {
+    timing.statement('childMs', childStarted);
+    timing.childRows = childRows.length;
+  }
+  const childMapStarted = timing ? performance.now() : 0;
   for (const row of childRows) {
     if (!row.parentRunId) continue;
     const list = children.get(row.parentRunId) ?? [];
     list.push(row.id);
     children.set(row.parentRunId, list);
   }
+  timing?.mapped(childMapStarted);
   return { prs, tools, children };
 }
 

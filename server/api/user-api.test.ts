@@ -6,6 +6,7 @@ import type { FastifyInstance } from 'fastify';
 import type pg from 'pg';
 
 import { buildApp } from '../app/build-app.js';
+import { createLoggerOptions } from '../app/logging.js';
 import { errorCodes } from '../app/errors.js';
 import { createDb, type AppDatabase } from '../db/client.js';
 import { runMigrations } from '../db/migrate.js';
@@ -796,5 +797,148 @@ describe('user REST API', () => {
     expect(response.statusCode).toBe(200);
     expect(response.headers['content-type']).toContain('application/json');
     expect(response.headers['x-content-type-options']).toBe('nosniff');
+  });
+
+  describe('list snapshot logs', () => {
+    const ownerId = 'private-snapshot-owner';
+    const email = 'private-snapshot-owner@example.test';
+    const header = 'private-snapshot-request-marker';
+    const titles = ['Private résumé project', 'Private résumé agent', 'Private résumé second agent',
+      'Private résumé parent run', 'Private résumé child run', 'Private résumé pull request'];
+    const lines: string[] = [];
+    let loggedApp: FastifyInstance;
+    let projectId: string;
+    let parentId: string;
+    let childRunId: string;
+    let firstAgentId: string;
+    let secondAgentId: string;
+
+    beforeAll(async () => {
+      const access: UserAccess = { kind: 'user', userId: ownerId };
+      await db.insert(users).values({ id: ownerId, email });
+      const project = await projectsRepo.createProject(db, access, {
+        name: titles[0]!, type: 'coding', lifecycle: 'active', tags: [], staleThresholdMinutes: 15,
+        heartbeatExpected: true, reportingInstructions: '',
+      });
+      projectId = project.id;
+      const first = await agentsRepo.createAgent(db, access, projectId, {
+        name: 'first', title: titles[1]!, workloadType: 'coding',
+      });
+      const second = await agentsRepo.createAgent(db, access, projectId, {
+        name: 'second', title: titles[2]!, workloadType: 'coding',
+      });
+      firstAgentId = first.id;
+      secondAgentId = second.id;
+      const parent = await runsRepo.createRun(db, access, projectId, {
+        agentId: firstAgentId, title: titles[3]!, workloadType: 'coding',
+      });
+      parentId = parent.id;
+      await runsRepo.updateRun(db, access, projectId, parentId, 1, {}, {
+        prReferences: [{ number: 27, title: titles[5]!, url: 'https://github.com/example/pull/27', repositoryName: 'example', primary: true }],
+        tools: [{ name: 'shell', source: 'shell', callCount: 2, coverage: 'self_reported' }],
+      });
+      const child = await runsRepo.createRun(db, access, projectId, {
+        agentId: firstAgentId, title: titles[4]!, workloadType: 'coding', parentRunId: parentId,
+      });
+      childRunId = child.id;
+      loggedApp = await buildApp({
+        config: { databaseUrl: scratch.connectionString, port: 0, nodeEnv: 'test', publicUrl: 'http://127.0.0.1:3000', migrateOnBoot: false },
+        pool, migrationsDir, spaRoot,
+        logger: createLoggerOptions({ write: (line) => lines.push(line) }),
+      });
+    });
+    afterAll(async () => { await loggedApp?.close(); });
+
+    const snapshots = () => lines.filter((line) => JSON.parse(line).msg === 'list snapshot');
+    const get = (url: string, method: 'GET' | 'HEAD' = 'GET') => loggedApp.inject({
+      method, url, headers: { 'x-test-user-id': ownerId, 'x-request-id': header },
+    });
+
+    it.each(['runs', 'agents'] as const)('logs one info line with counts, durations and exact JSON bytes for %s', async (collection) => {
+      lines.length = 0;
+      const response = await get('/api/' + collection + '?changed_since=start');
+      expect(response.statusCode).toBe(200);
+      expect(response.headers['content-type']).toBe('application/json; charset=utf-8');
+      expect(response.headers['content-length']).toBe(String(response.rawPayload.byteLength));
+      expect(response.rawPayload.byteLength).toBeGreaterThan(response.body.length);
+      expect(snapshots()).toHaveLength(1);
+      const [line] = snapshots();
+      const { level, time, pid, hostname, msg, ...fields } = JSON.parse(line!);
+      expect(level).toBe(30);
+      expect(msg).toBe('list snapshot');
+      expect(typeof time).toBe('number');
+      expect(typeof pid).toBe('number');
+      expect(typeof hostname).toBe('string');
+      const expectedCounts = {
+        collection, rows: 2, bytes: response.rawPayload.byteLength,
+        ...(collection === 'runs' ? { prRows: 1, toolRows: 1, childRows: 1 } : {}),
+      };
+      const durations = ['tokenMs', 'dbMs', 'mapMs', 'jsonMs', 'totalMs',
+        ...(collection === 'runs' ? ['runsMs', 'prMs', 'toolMs', 'childMs'] : ['agentsMs'])];
+      expect(fields).toMatchObject(expectedCounts);
+      expect(Object.keys(fields).sort()).toEqual([...Object.keys(expectedCounts), ...durations].sort());
+      for (const field of durations) {
+        expect(Number.isFinite(fields[field]), field).toBe(true);
+        expect(fields[field], field).toBeGreaterThanOrEqual(0);
+        expect(fields[field], field).toBe(Math.round(fields[field] * 10) / 10);
+      }
+      for (const secret of [ownerId, email, projectId, parentId, childRunId, firstAgentId, secondAgentId,
+        ...titles, header, 'changed_since=start', response.json().token]) {
+        // Tokens can also occur as decimal substrings of unrelated numeric log fields.
+        if (secret === response.json().token) expect(line).not.toContain(JSON.stringify(secret));
+        else expect(line).not.toContain(secret);
+      }
+    });
+
+    it.each(['runs', 'agents'] as const)('logs scoped cursor pages for %s and counts lookahead rows', async (collection) => {
+      const url = '/api/' + collection + '?changed_since=start&limit=1&project_id=' + projectId;
+      lines.length = 0;
+      const first = await get(url);
+      expect(first.statusCode).toBe(200);
+      expect(snapshots()).toHaveLength(1);
+      expect(JSON.parse(snapshots()[0]!)).toMatchObject({ collection, rows: 2 });
+      const cursor = first.json().nextCursor;
+      expect(typeof cursor).toBe('string');
+
+      lines.length = 0;
+      const second = await get(url + '&cursor=' + encodeURIComponent(cursor));
+      expect(second.statusCode).toBe(200);
+      expect(snapshots()).toHaveLength(1);
+      const log = JSON.parse(snapshots()[0]!);
+      expect(log).toMatchObject({ collection, rows: 1 });
+      if (collection === 'agents') expect(log.agentAnchorMs).toBeGreaterThanOrEqual(0);
+      expect(snapshots()[0]).not.toContain(projectId);
+      expect(snapshots()[0]).not.toContain(cursor);
+    });
+
+    it('logs zero returned rows for an empty runs page without attachment statement timings', async () => {
+      lines.length = 0;
+      const response = await get('/api/runs?changed_since=start&cursor=0');
+      expect(response.statusCode).toBe(200);
+      expect(response.json().items).toEqual([]);
+      expect(snapshots()).toHaveLength(1);
+      const log = JSON.parse(snapshots()[0]!);
+      expect(log).toMatchObject({ collection: 'runs', rows: 0, prRows: 0, toolRows: 0, childRows: 0 });
+      for (const field of ['prMs', 'toolMs', 'childMs']) expect(log).not.toHaveProperty(field);
+    });
+
+    it('keeps delta, hydration, legacy pages, HEAD and other GET routes silent', async () => {
+      for (const [collection, id] of [['runs', parentId], ['agents', firstAgentId]]) {
+        const path = '/api/' + collection;
+        const initial = await get(path + '?changed_since=start');
+        expect(initial.statusCode).toBe(200);
+        lines.length = 0;
+        for (const query of ['?changed_since=' + initial.json().token, '?ids=' + id,
+          '?changed_since=start&ids=' + id, '?limit=1']) {
+          expect((await get(path + query)).statusCode, query).toBe(200);
+          expect(snapshots(), query).toHaveLength(0);
+        }
+        expect((await get(path + '?changed_since=start', 'HEAD')).statusCode).toBe(200);
+        expect(snapshots()).toHaveLength(0);
+      }
+      expect((await get('/api/projects')).statusCode).toBe(200);
+      expect((await get('/api/runs/' + parentId)).statusCode).toBe(200);
+      expect(snapshots()).toHaveLength(0);
+    });
   });
 });

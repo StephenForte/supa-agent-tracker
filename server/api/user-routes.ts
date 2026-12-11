@@ -6,6 +6,7 @@ import type { ZodError, ZodType } from 'zod';
 import { authRuntime } from '../auth/runtime.js';
 import { isAdmin } from '../invites/admin.js';
 import { requireUser } from '../app/auth-context.js';
+import { ListSnapshotTiming } from '../app/list-snapshot-timing.js';
 import { PaginationError } from '../app/pagination.js';
 import { apiError, conflictBody, errorCodes } from '../app/errors.js';
 import { createDb } from '../db/client.js';
@@ -112,25 +113,49 @@ export async function registerUserApiRoutes(app: FastifyInstance, deps: { pool: 
   }));
 
   app.get('/api/agents', guard, (request, reply) => handle(reply, async () => {
+    const started = performance.now();
     const query = parse(scopedListQuerySchema, request.query, reply);
     if (!query) return;
     const access = accessOf(request);
+    const timing = request.method === 'GET' && query.changed_since === 'start' && query.ids === undefined
+      ? new ListSnapshotTiming('agents', started) : undefined;
+    const tokenStarted = timing ? performance.now() : 0;
     const poll = query.changed_since === undefined ? undefined
       : await pollCollection(db, access, 'agents', query.project_id, query.changed_since);
+    if (timing) timing.tokenMs = performance.now() - tokenStarted;
     if (poll && 'changes' in poll) return reply.send(poll);
-    const page = await listUserAgents(db, access, { projectId: query.project_id, cursor: query.cursor, limit: query.limit, changedSince: query.changed_since, ids: query.ids?.split(',') });
-    return reply.send({ items: page.items.map(toAgent), nextCursor: page.nextCursor, ...poll });
+    const page = await listUserAgents(db, access, {
+      projectId: query.project_id, cursor: query.cursor, limit: query.limit,
+      changedSince: query.changed_since, ids: query.ids?.split(','),
+    }, timing);
+    const mapStarted = timing ? performance.now() : 0;
+    const body = { items: page.items.map(toAgent), nextCursor: page.nextCursor, ...poll };
+    if (!timing) return reply.send(body);
+    timing.mapped(mapStarted);
+    return timing.send(reply, app.log, body);
   }));
 
   app.get('/api/runs', guard, (request, reply) => handle(reply, async () => {
+    const started = performance.now();
     const query = parse(scopedListQuerySchema, request.query, reply);
     if (!query) return;
     const access = accessOf(request);
+    const timing = request.method === 'GET' && query.changed_since === 'start' && query.ids === undefined
+      ? new ListSnapshotTiming('runs', started) : undefined;
+    const tokenStarted = timing ? performance.now() : 0;
     const poll = query.changed_since === undefined ? undefined
       : await pollCollection(db, access, 'runs', query.project_id, query.changed_since);
+    if (timing) timing.tokenMs = performance.now() - tokenStarted;
     if (poll && 'changes' in poll) return reply.send(poll);
-    const page = await listUserRuns(db, access, { projectId: query.project_id, cursor: query.cursor, limit: query.limit, changedSince: query.changed_since, ids: query.ids?.split(',') });
-    return reply.send({ items: page.items.map(toRunListItem), nextCursor: page.nextCursor, ...poll });
+    const page = await listUserRuns(db, access, {
+      projectId: query.project_id, cursor: query.cursor, limit: query.limit,
+      changedSince: query.changed_since, ids: query.ids?.split(','),
+    }, timing);
+    const mapStarted = timing ? performance.now() : 0;
+    const body = { items: page.items.map(toRunListItem), nextCursor: page.nextCursor, ...poll };
+    if (!timing) return reply.send(body);
+    timing.mapped(mapStarted);
+    return timing.send(reply, app.log, body);
   }));
 
   app.get<{ Params: { runId: string } }>('/api/runs/:runId', guard, (request, reply) => handle(reply, async () => {
