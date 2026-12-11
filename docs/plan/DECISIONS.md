@@ -495,4 +495,5 @@ Status: **Planner, from a security scanner finding the operator supplied (2026-1
 - Accepted cost: a blocked address is blocked for valid tokens too for up to 60 s, because telling them apart needs the lookup. Under a many-address flood real agents will see some 429s; signed-in pages keep working.
 - Unmeasured: both numbers. No production data says how often a real client retries a revoked token. P2-AN reports any evidence against them; the planner checks the Render log for /mcp 429s after the deploy.
 - Not decided: a lookup without a transaction or a negative cache; a limiter shared across replicas (one instance today).
-- Tasks: P2-AN.
+- **Amended 2026-12-11 after the P2-AN review (planner error).** Decision 2 as written rejected the fifth concurrent authentication. Clients send tool calls in parallel: main's 20-concurrent lifecycle test failed on PR #115 with 429s for valid tokens. Decision 2 now reads: at most 4 authentications run at once; further well-formed bearers wait first in first out, up to 100 waiters; only beyond that does a request get 429 with `Retry-After: 1`. A waiter's address is checked against the rejection block again when it gets its slot, so one address still buys at most about 24 lookups per window. The 100 is unmeasured, like the 20 and the 4.
+- Tasks: P2-AN, P2-AN-fix1.
