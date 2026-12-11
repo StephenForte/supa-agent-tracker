@@ -159,6 +159,8 @@ describe('MCP bearer lookup limits over real Postgres', () => {
 
   it('holds slots through the last-used touch and releases them after success and database errors', async () => {
     const { bearer } = await issue('concurrent');
+    const queuedTokens: string[] = [];
+    for (let i = 0; i < 100; i++) queuedTokens.push((await issue(`queued-${i}`)).bearer);
     const touch = credentials.touchCredentialLastUsed;
     const holds = Array.from({ length: 4 }, gate);
     let entered = 0;
@@ -177,6 +179,23 @@ describe('MCP bearer lookup limits over real Postgres', () => {
       await vi.waitFor(() => expect(entered).toBe(4));
       const countWhileHeld = acquired.mock.calls.length;
       const ip = '192.0.2.20';
+      const originalLookup = credentials.authenticateCredentialHash;
+      let queuedLookupsRunning = 0;
+      let peakQueuedLookups = 0;
+      const lookupOrder = vi.spyOn(credentials, 'authenticateCredentialHash').mockImplementation(async (...args) => {
+        queuedLookupsRunning++;
+        peakQueuedLookups = Math.max(peakQueuedLookups, queuedLookupsRunning);
+        try {
+          return await originalLookup(...args);
+        } finally {
+          queuedLookupsRunning--;
+        }
+      });
+      let completed = 0;
+      const queued = queuedTokens.map((token) => request(ip, token).then((response) => {
+        completed += 1;
+        return response.statusCode;
+      }));
       for (let i = 0; i < 21; i++) {
         const busy = await request(ip, bearer);
         expect(busy.statusCode).toBe(429);
@@ -184,8 +203,16 @@ describe('MCP bearer lookup limits over real Postgres', () => {
         expect(busy.json().error.code).toBe('rate_limited');
       }
       expect(acquired).toHaveBeenCalledTimes(countWhileHeld);
+      expect(completed).toBe(0);
+      expect(lookupOrder).not.toHaveBeenCalled();
+      // Keep three touches held so the fourth slot must serve the entire FIFO.
       holds[0]!.release();
-      expect((await pending[0]!).statusCode).toBe(405);
+      await vi.waitFor(() => expect(completed, 'queued requests stopped draining').toBe(100), { timeout: 3000 });
+      expect(await Promise.all(queued)).toEqual(Array(100).fill(405));
+      expect(lookupOrder.mock.calls.map(([, hash]) => hash))
+        .toEqual(queuedTokens.map((token) => hashToken(token.slice('Bearer '.length))));
+      expect(peakQueuedLookups).toBe(1);
+      lookupOrder.mockRestore();
       expect((await request(ip, bearer)).statusCode).toBe(405);
 
       for (let i = 0; i < 19; i++) {
@@ -206,9 +233,72 @@ describe('MCP bearer lookup limits over real Postgres', () => {
       }
     } finally {
       for (const hold of holds) hold.release();
-      await Promise.allSettled(pending);
-      touchSpy.mockRestore();
+      const responses = await Promise.all(pending);
+      vi.restoreAllMocks();
       pool.off('acquire', acquired);
+      expect(responses.map((r) => r.statusCode)).toEqual([405, 405, 405, 405]);
+    }
+  });
+
+  it('rechecks queued addresses before acquiring a connection and serves another address', async () => {
+    const { bearer } = await issue('separate-address');
+    const acquired = vi.fn();
+    pool.on('acquire', acquired);
+    try {
+      const attempts = Array.from({ length: 103 }, () =>
+        request('192.0.2.60', unknownBearer()).then((r) => r.statusCode));
+      const valid = request('192.0.2.61', bearer).then((r) => r.statusCode);
+      for (let i = 103; i < 200; i++) {
+        attempts.push(request('192.0.2.60', unknownBearer()).then((r) => r.statusCode));
+      }
+      const statuses = await Promise.all(attempts);
+      expect(await valid).toBe(405);
+      expect(statuses.every((code) => code === 401 || code === 429)).toBe(true);
+      expect(statuses.filter((code) => code === 401).length).toBeGreaterThanOrEqual(20);
+      // The valid credential uses two connections (lookup and last-used touch).
+      expect(acquired.mock.calls.length - 2, 'connections acquired for rejected bearers').toBeLessThanOrEqual(24);
+    } finally {
+      pool.off('acquire', acquired);
+    }
+  });
+
+  it.each(['lookup', 'touch'] as const)('recovers all four slots after a queued %s error', async (phase) => {
+    const { bearer } = await issue(`slot-recovery-${phase}`);
+    const hold = gate();
+    const fresh = gate();
+    const original = credentials.authenticateCredentialHash;
+    const lookup = vi.spyOn(credentials, 'authenticateCredentialHash');
+    let started = 0;
+    let running = 0;
+    let peak = 0;
+    lookup.mockImplementation(async (...args) => {
+      const index = started++;
+      peak = Math.max(peak, ++running);
+      try {
+        if (index < 4) await hold.wait;
+        if (index === 0 && phase === 'lookup') throw new Error('lookup failed');
+        if (index >= 6) await fresh.wait;
+        return await original(...args);
+      } finally {
+        running--;
+      }
+    });
+    if (phase === 'touch') vi.spyOn(credentials, 'touchCredentialLastUsed').mockRejectedValueOnce(new Error('touch failed'));
+    const send = () => request('192.0.2.70', bearer).then((r) => r.statusCode);
+    try {
+      const first = Array.from({ length: 6 }, send);
+      await vi.waitFor(() => expect(running).toBe(4));
+      hold.release();
+      expect((await Promise.all(first)).sort()).toEqual([405, 405, 405, 405, 405, 500]);
+      const next = Array.from({ length: 4 }, send);
+      await vi.waitFor(() => expect(running, 'a slot was lost after the error').toBe(4));
+      fresh.release();
+      expect(await Promise.all(next)).toEqual([405, 405, 405, 405]);
+      expect(peak).toBe(4);
+    } finally {
+      hold.release();
+      fresh.release();
+      vi.restoreAllMocks();
     }
   });
 });

@@ -279,8 +279,8 @@ After **20 rejected well-formed bearers per client IP in a fixed 60-second windo
 every well-formed bearer from that address, including a valid one, receives HTTP
 429 `rate_limited` with `Retry-After: 60` until the window ends. Client IP comes
 from `request.ip` using the configured `TRUST_PROXY_HOPS`. With **4 bearer
-authentications in flight** across all IPs, additional well-formed bearers receive
-HTTP 429 `rate_limited` with `Retry-After: 1`. Missing or malformed bearers
+authentications in flight** across all IPs, additional well-formed bearers wait in arrival order.
+When 100 are already waiting, a new arrival receives HTTP 429 `rate_limited` with `Retry-After: 1`. Missing or malformed bearers
 continue to receive the HTTP 401 challenge. Request logs for token/MCP routes omit
 URLs, headers and bodies so URL query credentials cannot leak through logging.
 ## Projects, agents and runs

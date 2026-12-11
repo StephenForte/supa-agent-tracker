@@ -16,6 +16,7 @@ import { createRejectedBearerLimiter } from './auth-limit.js';
 export const CREDENTIAL_REQUESTS_PER_MINUTE = 120;
 export const REJECTED_BEARERS_PER_MINUTE_PER_IP = 20;
 export const MAX_CONCURRENT_BEARER_LOOKUPS = 4;
+export const MAX_WAITING_BEARER_LOOKUPS = 100;
 const MINUTE_MS = 60_000;
 
 export async function registerMcpRoutes(app: FastifyInstance, deps: RouteDeps & { config?: { publicUrl: string } }): Promise<void> {
@@ -25,6 +26,12 @@ export async function registerMcpRoutes(app: FastifyInstance, deps: RouteDeps & 
   const limits = new Map<string, { start: number; count: number }>();
   const rejectedBearers = createRejectedBearerLimiter(REJECTED_BEARERS_PER_MINUTE_PER_IP, MINUTE_MS);
   let lookupsInFlight = 0;
+  const waiters: Array<() => void> = [];
+  function releaseSlot() {
+    const next = waiters.shift();
+    if (next) next();
+    else lookupsInFlight -= 1;
+  }
   const timer = setInterval(() => {
     const now = Date.now();
     for (const [id, entry] of limits) if (now - entry.start >= MINUTE_MS) limits.delete(id);
@@ -49,24 +56,31 @@ export async function registerMcpRoutes(app: FastifyInstance, deps: RouteDeps & 
       if (rejectedBearers.isBlocked(ip)) {
         return reply.header('Retry-After', '60').code(429).send(apiError('rate_limited', 'Address bearer rejection limit exceeded'));
       }
-      if (lookupsInFlight >= MAX_CONCURRENT_BEARER_LOOKUPS) {
-        return reply.header('Retry-After', '1').code(429).send(apiError('rate_limited', 'Bearer lookup capacity reached'));
+      const mustWait = lookupsInFlight >= MAX_CONCURRENT_BEARER_LOOKUPS;
+      if (mustWait) {
+        if (waiters.length >= MAX_WAITING_BEARER_LOOKUPS) {
+          return reply.header('Retry-After', '1').code(429).send(apiError('rate_limited', 'Bearer lookup capacity reached'));
+        }
+        // The releasing request transfers its occupied slot directly to this waiter.
+        await new Promise<void>((resolve) => waiters.push(resolve));
+      } else {
+        lookupsInFlight += 1;
       }
 
-      lookupsInFlight += 1;
       let credential;
       try {
+        if (mustWait && rejectedBearers.isBlocked(ip)) {
+          return reply.header('Retry-After', '60').code(429).send(apiError('rate_limited', 'Address bearer rejection limit exceeded'));
+        }
         credential = await authenticateBearer(request);
+        if (!credential) rejectedBearers.recordRejection(ip);
       } catch {
         // Query errors can embed parameters, including the presented token hash.
         throw new Error('MCP bearer lookup failed');
       } finally {
-        lookupsInFlight -= 1;
+        releaseSlot();
       }
-      if (!credential) {
-        rejectedBearers.recordRejection(ip);
-        return sendMcpCredentialChallenge(request, reply);
-      }
+      if (!credential) return sendMcpCredentialChallenge(request, reply);
       request.mcpCredential = credential;
       const { credentialId } = credential;
       const now = Date.now();

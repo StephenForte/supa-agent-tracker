@@ -243,8 +243,8 @@ Each credential has a limit of 120 authenticated HTTP requests per fixed 60-seco
 window. After 20 rejected well-formed bearers from one client IP in a fixed
 60-second window, all well-formed bearers from that address, including valid ones,
 receive HTTP 429 with `Retry-After: 60` until the window ends. Across all addresses,
-up to 4 bearer authentications can run at once. Additional well-formed bearers
-receive HTTP 429 with `Retry-After: 1` while all slots are occupied.
+up to 4 bearer authentications can run at once. Additional well-formed bearers wait in arrival order.
+When 100 are already waiting, a new arrival receives HTTP 429 with `Retry-After: 1`.
 
 Tests in `server/mcp/lifecycle.test.ts` create/drop their own real Postgres database,
 issue tokens through REST, and drive the server listening on port 0 using the SDK

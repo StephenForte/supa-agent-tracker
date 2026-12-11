@@ -19,7 +19,7 @@ import { createRun, getRun } from '../repo/runs.js';
 import { getCredential } from '../repo/credentials.js';
 import { createNextStep, setStepCompletion, setWaitingNote } from '../repo/next-steps.js';
 import { setPrivateNote } from '../repo/private-notes.js';
-import { CREDENTIAL_REQUESTS_PER_MINUTE, MAX_CONCURRENT_BEARER_LOOKUPS } from './routes.js';
+import { CREDENTIAL_REQUESTS_PER_MINUTE } from './routes.js';
 
 const owner = { kind: 'user' as const, userId: 'mcp-owner' };
 let scratch: ScratchDatabase; let pool: pg.Pool; let db: AppDatabase; let app: FastifyInstance; let base: string;
@@ -157,15 +157,10 @@ describe('MCP and tokens over real Postgres and the SDK HTTP client', () => {
     const second = await call('list_projects', { limit: 1, cursor: page.nextCursor }, wideClient);
     expect(new Set([...first.items, ...second.items].map((project) => project.id))).toEqual(new Set([x.id, y.id]));
     const narrow = await issue('y-only', [y.id]);
-    // Keep callers interleaved without saturating the bearer authentication slots.
-    for (let sent = 0; sent < 20; sent += MAX_CONCURRENT_BEARER_LOOKUPS) {
-      const batchSize = Math.min(20 - sent, MAX_CONCURRENT_BEARER_LOOKUPS);
-      await Promise.all(Array.from({ length: batchSize }, async (_, offset) => {
-        const i = sent + offset;
-        const ids = await listProjects(base, rpcHeaders(i % 2 ? plaintext : narrow.plaintext));
-        expect(ids).toEqual([i % 2 ? x.id : y.id]);
-      }));
-    }
+    await Promise.all(Array.from({ length: 20 }, async (_, i) => {
+      const ids = await listProjects(base, rpcHeaders(i % 2 ? plaintext : narrow.plaintext));
+      expect(ids).toEqual([i % 2 ? x.id : y.id]);
+    }));
     expect((await call('get_project', { project_id: y.id }, wideClient)).api_version).toBe('1');
   });
   it('reuses logical agents across distinct executions and keeps automation fields unknown', async () => {
