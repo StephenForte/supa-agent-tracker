@@ -10,9 +10,13 @@ export function credentialOrigin(app: FastifyInstance): string { return origins.
 const databases = new WeakMap<FastifyInstance, AppDatabase>();
 export function bindCredentialDatabase(app: FastifyInstance, db: AppDatabase, origin: string): void { databases.set(app, db); origins.set(app, origin); }
 export function hashToken(token: string): string { return createHash('sha256').update(token).digest('hex'); }
+export function isMcpBearerHeader(header: string | undefined): header is string {
+  return !!header && /^Bearer sat_[A-Za-z0-9_-]{43}$/i.test(header);
+}
+
 export async function authenticateBearer(request: FastifyRequest): Promise<McpCredential | null> {
   const header = request.headers.authorization;
-  if (!header || !/^Bearer sat_[A-Za-z0-9_-]{43}$/i.test(header)) return null;
+  if (!isMcpBearerHeader(header)) return null;
   const db = databases.get(request.server);
   if (!db) return null;
   const row = await authenticateCredentialHash(db, hashToken(header.slice(7)));

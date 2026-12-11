@@ -238,8 +238,13 @@ idempotency callback result. Replays return `plaintext: null`; rotate if the fir
 response was lost. REST metadata adds `revision` to the web token shape for writes.
 MCP and token routes use a request logger that omits arbitrary request data, including
 query strings. Tool errors and caught database failures never log raw arguments or
-exceptions. The limiter is per credential (120 HTTP requests/minute), in memory,
-reset on restart; sessions are capped at 200 and expire after 15 idle minutes.
+exceptions. The MCP limiters are in memory per process and reset on restart.
+Each credential has a limit of 120 authenticated HTTP requests per fixed 60-second
+window. After 20 rejected well-formed bearers from one client IP in a fixed
+60-second window, all well-formed bearers from that address, including valid ones,
+receive HTTP 429 with `Retry-After: 60` until the window ends. Across all addresses,
+up to 4 bearer authentications can run at once. Additional well-formed bearers wait in arrival order.
+When 100 are already waiting, a new arrival receives HTTP 429 with `Retry-After: 1`.
 
 Tests in `server/mcp/lifecycle.test.ts` create/drop their own real Postgres database,
 issue tokens through REST, and drive the server listening on port 0 using the SDK
