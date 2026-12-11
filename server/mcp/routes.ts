@@ -2,27 +2,41 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import type { RouteDeps } from '../app/routes.js';
-import { requireMcpCredential } from '../app/auth-context.js';
+import { sendMcpCredentialChallenge } from '../app/auth-context.js';
 import { apiError } from '../app/errors.js';
 import { createDb } from '../db/client.js';
-import { secretSafeLogger, bindCredentialDatabase } from '../tokens/auth.js';
+import { secretSafeLogger, bindCredentialDatabase, authenticateBearer, isMcpBearerHeader } from '../tokens/auth.js';
 import { registerTokenRoutes } from '../tokens/routes.js';
 import { API_VERSION, registerRunTools } from './tools.js';
 import { registerStepTools } from './step-tools.js';
 import { registerBoardTools } from './board-tools.js';
 import { createToolRegistrar, type ToolContext } from './registry.js';
+import { createRejectedBearerLimiter } from './auth-limit.js';
 
 export const CREDENTIAL_REQUESTS_PER_MINUTE = 120;
+export const REJECTED_BEARERS_PER_MINUTE_PER_IP = 20;
+export const MAX_CONCURRENT_BEARER_LOOKUPS = 4;
+export const MAX_WAITING_BEARER_LOOKUPS = 100;
+const MINUTE_MS = 60_000;
 
 export async function registerMcpRoutes(app: FastifyInstance, deps: RouteDeps & { config?: { publicUrl: string } }): Promise<void> {
   const db = createDb(deps.pool);
   const origin = new URL(deps.config?.publicUrl ?? process.env.PUBLIC_URL ?? 'http://localhost:3000').origin;
   bindCredentialDatabase(app, db, origin);
   const limits = new Map<string, { start: number; count: number }>();
+  const rejectedBearers = createRejectedBearerLimiter(REJECTED_BEARERS_PER_MINUTE_PER_IP, MINUTE_MS);
+  let lookupsInFlight = 0;
+  const waiters: Array<() => void> = [];
+  function releaseSlot() {
+    const next = waiters.shift();
+    if (next) next();
+    else lookupsInFlight -= 1;
+  }
   const timer = setInterval(() => {
     const now = Date.now();
-    for (const [id, entry] of limits) if (now - entry.start >= 60_000) limits.delete(id);
-  }, 60_000);
+    for (const [id, entry] of limits) if (now - entry.start >= MINUTE_MS) limits.delete(id);
+    rejectedBearers.prune(now);
+  }, MINUTE_MS);
   timer.unref();
   app.addHook('onClose', async () => { clearInterval(timer); });
   registerProtectedResourceMetadata(app, origin);
@@ -34,12 +48,44 @@ export async function registerMcpRoutes(app: FastifyInstance, deps: RouteDeps & 
       reply.header('Cache-Control', 'no-store');
       if (request.headers.origin !== undefined) return reply.code(403).send(apiError('forbidden', 'Origin is not allowed'));
 
-      await requireMcpCredential.call(app, request, reply);
-      if (reply.sent) return;
-      const credentialId = request.mcpCredential!.credentialId;
+      if (!isMcpBearerHeader(request.headers.authorization)) {
+        return sendMcpCredentialChallenge(request, reply);
+      }
+
+      const ip = request.ip;
+      if (rejectedBearers.isBlocked(ip)) {
+        return reply.header('Retry-After', '60').code(429).send(apiError('rate_limited', 'Address bearer rejection limit exceeded'));
+      }
+      const mustWait = lookupsInFlight >= MAX_CONCURRENT_BEARER_LOOKUPS;
+      if (mustWait) {
+        if (waiters.length >= MAX_WAITING_BEARER_LOOKUPS) {
+          return reply.header('Retry-After', '1').code(429).send(apiError('rate_limited', 'Bearer lookup capacity reached'));
+        }
+        // The releasing request transfers its occupied slot directly to this waiter.
+        await new Promise<void>((resolve) => waiters.push(resolve));
+      } else {
+        lookupsInFlight += 1;
+      }
+
+      let credential;
+      try {
+        if (mustWait && rejectedBearers.isBlocked(ip)) {
+          return reply.header('Retry-After', '60').code(429).send(apiError('rate_limited', 'Address bearer rejection limit exceeded'));
+        }
+        credential = await authenticateBearer(request);
+        if (!credential) rejectedBearers.recordRejection(ip);
+      } catch {
+        // Query errors can embed parameters, including the presented token hash.
+        throw new Error('MCP bearer lookup failed');
+      } finally {
+        releaseSlot();
+      }
+      if (!credential) return sendMcpCredentialChallenge(request, reply);
+      request.mcpCredential = credential;
+      const { credentialId } = credential;
       const now = Date.now();
       let limit = limits.get(credentialId);
-      if (!limit || now - limit.start >= 60_000) { limit = { start: now, count: 0 }; limits.set(credentialId, limit); }
+      if (!limit || now - limit.start >= MINUTE_MS) { limit = { start: now, count: 0 }; limits.set(credentialId, limit); }
       if (++limit.count > CREDENTIAL_REQUESTS_PER_MINUTE) return reply.header('Retry-After', '60').code(429).send(apiError('rate_limited', 'Credential request limit exceeded'));
       if (request.method !== 'POST') return reply.header('Allow', 'POST').code(405).send(apiError('method_not_allowed', 'Use POST for MCP requests'));
     },

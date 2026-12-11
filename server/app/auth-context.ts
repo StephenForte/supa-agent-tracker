@@ -1,4 +1,4 @@
-import type { preHandlerAsyncHookHandler } from 'fastify';
+import type { FastifyReply, FastifyRequest, preHandlerAsyncHookHandler } from 'fastify';
 
 import { fromNodeHeaders } from 'better-auth/node';
 import { authRuntime } from '../auth/runtime.js';
@@ -71,13 +71,15 @@ function mcpAuthenticateHeader(origin: string, presented: boolean): string {
   return `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource"${invalid}, error_description="${description}"`;
 }
 
+export function sendMcpCredentialChallenge(request: FastifyRequest, reply: FastifyReply): FastifyReply {
+  const presented = request.headers.authorization !== undefined;
+  reply.header('WWW-Authenticate', mcpAuthenticateHeader(credentialOrigin(request.server), presented));
+  return reply.code(401).send(apiError(errorCodes.unauthenticated, presented ? MCP_BEARER_REJECTED : MCP_BEARER_MISSING));
+}
+
 export const requireMcpCredential: preHandlerAsyncHookHandler = async (request, reply) => {
   const credential = await authenticateBearer(request);
-  if (!credential) {
-    const presented = request.headers.authorization !== undefined;
-    reply.header('WWW-Authenticate', mcpAuthenticateHeader(credentialOrigin(request.server), presented));
-    return reply.code(401).send(apiError(errorCodes.unauthenticated, presented ? MCP_BEARER_REJECTED : MCP_BEARER_MISSING));
-  }
+  if (!credential) return sendMcpCredentialChallenge(request, reply);
   request.mcpCredential = credential;
 };
 
