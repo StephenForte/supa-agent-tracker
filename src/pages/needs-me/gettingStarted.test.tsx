@@ -33,8 +33,8 @@ function renderLive(options: { projects: Project[]; runs: Run[]; tokens: McpToke
     const path = String(input);
     const value = path === '/api/auth/get-session' ? { user: account }
       : path === '/api/projects?include_archived=true&limit=100' ? { items: options.projects, nextCursor: null }
-      : path === '/api/runs?changed_since=start&limit=100' ? { ownerId: account.id, token: '1', items: options.runs, nextCursor: null }
-      : path === '/api/agents?changed_since=start&limit=100' ? { ownerId: account.id, token: '1', items: [], nextCursor: null }
+      : path === '/api/runs?changed_since=start&limit=5000' ? { ownerId: account.id, token: '1', items: options.runs, nextCursor: null }
+      : path === '/api/agents?changed_since=start&limit=5000' ? { ownerId: account.id, token: '1', items: [], nextCursor: null }
       : ['/api/runs?changed_since=1', '/api/agents?changed_since=1'].includes(path) ? { ownerId: account.id, token: '1', changes: [] }
       : path === '/api/account' ? account
       : path === '/api/tokens' ? options.tokens

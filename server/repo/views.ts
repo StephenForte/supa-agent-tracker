@@ -1,5 +1,5 @@
 import { and, desc, eq, inArray, lt, sql } from 'drizzle-orm';
-import { pageItems, parsePageQuery, PaginationError, type Page } from '../app/pagination.js';
+import { pageItems, PaginationError, parseCollectionPageQuery, type Page } from '../app/pagination.js';
 import { agents, projects, pullRequestRefs, runs, toolUsageAggregates, userAvatars, users } from '../db/schema.js';
 import { AccessError, requireUser, withActor, withProject, type Database, type Transaction, type UserAccess } from './access.js';
 
@@ -91,10 +91,10 @@ export async function pollCollection(db: Database, access: UserAccess, collectio
 export async function listUserAgents(
   db: Database,
   access: UserAccess,
-  query: ListQuery = {},
+  query: ListQuery & { changedSince?: string } = {},
 ): Promise<Page<AgentRow>> {
   requireUser(access);
-  const { cursor, limit } = parsePageQuery(query);
+  const { cursor, limit } = parseCollectionPageQuery(query);
   const read = (tx: Transaction) => listAgents(tx, access, query.projectId, cursor, limit, query.ids);
   if (query.projectId) return withProject(db, access, query.projectId, read);
   return withActor(db, access, read);
@@ -122,10 +122,10 @@ async function listAgents(tx: Transaction, access: UserAccess, projectId: string
 export async function listUserRuns(
   db: Database,
   access: UserAccess,
-  query: ListQuery = {},
+  query: ListQuery & { changedSince?: string } = {},
 ): Promise<Page<RunListRecord>> {
   requireUser(access);
-  const { cursor, limit } = parsePageQuery(query);
+  const { cursor, limit } = parseCollectionPageQuery(query);
   if (cursor && !/^[A-Za-z0-9-]{1,128}$/.test(cursor)) throw new PaginationError('cursor is invalid');
   const read = (tx: Transaction) => listRuns(tx, access, query.projectId, cursor, limit, query.ids);
   if (query.projectId) return withProject(db, access, query.projectId, read);

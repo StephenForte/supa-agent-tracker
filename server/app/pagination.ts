@@ -1,6 +1,8 @@
 export const DEFAULT_PAGE_LIMIT = 50;
 export const MAX_PAGE_LIMIT = 100;
 
+const SNAPSHOT_PAGE_LIMIT = 5000;
+
 export class PaginationError extends Error {
   constructor(message: string) {
     super(message);
@@ -19,17 +21,24 @@ export interface Page<T> {
 }
 
 /**
- * Reads ?cursor=&limit=. limit defaults to 50 and is clamped to 100.
+ * Ordinary lists default to 50 rows and accept up to 100.
  * Callers fetch limit + 1 rows and pass them to pageItems.
  */
 export function parsePageQuery(query: { cursor?: unknown; limit?: unknown }): PageQuery {
+  return { cursor: parseCursor(query.cursor), limit: parseLimit(query.limit) };
+}
+
+export function parseCollectionPageQuery(query: {
+  cursor?: unknown; limit?: unknown; changedSince?: string; ids?: string[];
+}): PageQuery {
+  const maxLimit = query.changedSince === 'start' && query.ids === undefined ? SNAPSHOT_PAGE_LIMIT : MAX_PAGE_LIMIT;
   return {
     cursor: parseCursor(query.cursor),
-    limit: parseLimit(query.limit),
+    limit: parseLimit(query.limit, maxLimit),
   };
 }
 
-export function parseLimit(raw: unknown): number {
+export function parseLimit(raw: unknown, maxLimit = MAX_PAGE_LIMIT): number {
   if (raw === undefined || raw === '') return DEFAULT_PAGE_LIMIT;
   if (typeof raw !== 'string' || !/^[0-9]+$/.test(raw)) {
     throw new PaginationError('limit must be a positive integer');
@@ -38,7 +47,7 @@ export function parseLimit(raw: unknown): number {
   if (!Number.isInteger(value) || value < 1) {
     throw new PaginationError('limit must be a positive integer');
   }
-  return Math.min(value, MAX_PAGE_LIMIT);
+  return Math.min(value, maxLimit);
 }
 
 export function parseCursor(raw: unknown): string | null {
