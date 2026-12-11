@@ -1,16 +1,20 @@
-DISPATCH · Task P2-AO · Model: Opus 5.5 (or GPT-6): owner predicate on list queries, and the P2-AL token rule · Order: wave 26, parallel with P2-AP and P2-AQ (disjoint files except docs/api.md)
+DISPATCH · Task P2-AO (resumed 2026-12-11 after a planner ruling; this block replaces the first brief) · Model: Opus 5.5 (or GPT-6): owner predicate on list queries, and the P2-AL token rule · Order: wave 26, parallel with P2-AP and P2-AQ (disjoint files except docs/api.md)
 Surface: Cursor or Codex agent session
 Repository: StephenForte/supa-agent-tracker
 Baseline: origin/main at 5cdcc64 or later (fetch first)
 Host: any · Runtime: unmeasured; comparable tasks in docs/plan/PLAN.md took 10–32 min. Report your wall-clock.
-Working directory: /Users/stephenforte/src/supa-agent-tracker-p2-ao (a fresh clone; another copy on disk until teardown)
+Working directory: /Users/stephenforte/src/supa-agent-tracker-p2-ao (the clone the first attempt left, with its uncommitted prototype)
 Landing: one PR into main titled "P2-AO: Load the run and agent lists in one request each"
 Teardown: delete the clone and scratch directory after the PR is pushed and CI is green, then end your session
 
 Step 0 — workspace. Never work in ~/Library/CloudStorage/Dropbox-Personal/Dev/SupaAgentDashboard.
-    git clone https://github.com/StephenForte/supa-agent-tracker.git /Users/stephenforte/src/supa-agent-tracker-p2-ao
     cd /Users/stephenforte/src/supa-agent-tracker-p2-ao && pwd     (must end in supa-agent-tracker-p2-ao)
-    git switch -c p2-ao-one-request-snapshot origin/main
+    git branch --show-current     (must print p2-ao-one-request-snapshot)
+    git status --short            (expect uncommitted changes in server/api/user-routes.ts, server/app/pagination.ts,
+                                   server/repo/views.ts: the first attempt's prototype; keep and build on it)
+    git fetch origin
+  If the clone is missing, clone https://github.com/StephenForte/supa-agent-tracker.git to that path, create the
+  branch from origin/main and start from the evidence below; the prototype is then lost and that is acceptable.
   Never stash, switch, reset or clean in a folder whose branch you did not create.
   Scratch: SCRATCH=$(mktemp -d) for anything outside the repo; delete it before hand-back.
 
@@ -44,6 +48,22 @@ Why this exists (measured on production, 2026-12-11)
   The page walk is in src/data/http/incremental.ts (pages()); the clamp is MAX_PAGE_LIMIT = 100 in
   server/app/pagination.ts; the queries are listUserRuns / listUserAgents / attachments in server/repo/views.ts.
 
+First attempt: what it measured, and the planner's ruling (2026-12-11)
+  The first attempt stopped, correctly, on the old stop condition "response exceeds 3 MB". Its local numbers,
+  synthetic account, cumulative server time, uncompressed JSON:
+    1,000 runs   limit 100: 10 requests, 139.5 ms,   694,321 bytes, 110 SQL statements
+    1,000 runs   snapshot :  1 request , 103.7 ms,   693,430 bytes,  11 statements
+    5,000 runs   limit 100: 50 requests, 416.3 ms, 3,483,698 bytes, 550 statements
+    5,000 runs   snapshot :  1 request , 199.5 ms, 3,478,847 bytes,  11 statements
+    300 agents   limit 100:  3 requests,  80.3 ms; snapshot: 1 request, 64.3 ms, 62,249 bytes
+  The three existing owner-filtered attachment queries took 36.1 ms combined at 5,000 runs, and ordered item
+  hashes matched between walk and snapshot. Peak server RSS was 299.7 MiB, with no idle figure to compare.
+  Ruling: the 3 MB figure was the planner's error. It was set against sizes read from the Render request log,
+  which are compressed sizes (checked: one production JSON response is 58,331 bytes uncompressed, 8,887 with
+  brotli, and the log shows 9,168). Production serves API JSON compressed at the edge, so the budget is set on
+  what crosses the network. The limit stays 5000. The new stop conditions are below; the old one is withdrawn.
+  The attachment queries may stay as they are: 36 ms does not justify restructuring them.
+
 What must hold when you are done
   1. A first load fetches the whole run list in one request and the whole agent list in one request, for any
      account with up to 5,000 of each. Pre-assigned number: the snapshot page limit is 5000. Do not pick another;
@@ -71,8 +91,12 @@ Measure before you settle the design (report all of it)
     - server time and response bytes for the old walk (limit=100, all pages) and for one snapshot request;
     - the number of SQL statements each takes;
     - peak RSS of the server process during the 5,000-run snapshot.
-  If one 5,000-run snapshot takes more than 1 s of server time locally or the response exceeds 3 MB, stop and
-  report with the numbers instead of shipping.
+  Already measured by the first attempt and accepted: server time and statement counts (above). Still to measure:
+    - the 5,000-run snapshot body compressed with gzip and with brotli (default levels);
+    - server RSS idle and at peak during that snapshot, running the built server (npm run build:server, then
+      node dist-server/index.js), not tsx, and the same for three such requests at once.
+  Stop and report, instead of shipping, if the gzip size exceeds 1.5 MB, or peak RSS for three concurrent
+  snapshots exceeds idle by more than 200 MB (production has 512 MB and idles near 110 MB).
 
 Scope
   Change freely: server/app/pagination.ts and its test; in server/repo/views.ts only listUserRuns, listUserAgents,
@@ -106,7 +130,7 @@ Verification — run on your branch after rebasing onto current origin/main, at 
     npm ci && npm run typecheck && npm run lint && npm test && npm run build && npm run build:server
   Server tests need the scratch Postgres described in server/README.md; drop every database you create.
   Main had 104 test files / 774 tests on 2026-12-11. Report your counts; unexplained movement is a finding.
-  Also report the measurements from "Measure before you settle the design".
+  Also report the two measurements still open under "Measure before you settle the design".
 Hand-back — do all of these yourself, in order, without being asked (AGENTS.md H1–H5):
   H1. Commit (subjects start "P2-AO: ") and push p2-ao-one-request-snapshot.
   H2. gh pr create -R StephenForte/supa-agent-tracker -B main -H p2-ao-one-request-snapshot -t "P2-AO: Load the run and agent lists in one request each" -F <body file>
@@ -127,7 +151,7 @@ Return block (these labels, this order; disclosure in the last three fields coun
   SHARED FILES TOUCHED: path — what changed, why it is additive (or none)
   IDENTIFIERS USED: snapshot page limit 5000
   EXISTING CHECKS MODIFIED: path — before → after; why stronger (or none)
-  CLONE: deleted <path>; PIDs stopped
+  CLONE: deleted <path>; PIDs stopped (if you stop again without a PR, keep the clone and say so)
   TRACKING: run <run_id> checked in and out (<work_status>) | not available: why
   BOARD: none | posted/resolved ids | not available: why
   TEMP: every temp path outside the repo — deleted: yes/no
