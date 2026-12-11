@@ -1,4 +1,4 @@
-import { lazy, Suspense, type ComponentType, type ReactNode } from 'react';
+import { createElement, useLayoutEffect, useState, type ComponentType } from 'react';
 import { Button } from '../components/ui/Button';
 
 /** Survives one document reload so a missing chunk cannot reload forever. */
@@ -49,10 +49,39 @@ export async function importPage<P extends object>(load: () => Promise<{ default
   }
 }
 
-export function lazyPage<P extends object>(load: () => Promise<{ default: ComponentType<P> }>) {
-  return lazy(() => importPage(load));
+export type PageSpec<P extends object = object> = { key: string; load: () => Promise<{ default: ComponentType<P> }> };
+
+type PageModule<P extends object> = { default: ComponentType<P> };
+type PageEntry<P extends object> = { module: PageModule<P> | null; promise: Promise<PageModule<P>> };
+
+const entries = new Map<string, PageEntry<object>>();
+
+/** Starts the import immediately. A second call for the same key reuses the in-flight promise. */
+export function beginPageImport<P extends object>(spec: PageSpec<P>): PageEntry<P> {
+  const existing = entries.get(spec.key) as PageEntry<P> | undefined;
+  if (existing) return existing;
+  const entry: PageEntry<P> = { module: null, promise: undefined as unknown as Promise<PageModule<P>> };
+  entry.promise = importPage(spec.load).then(module => {
+    entry.module = module;
+    return module;
+  });
+  entries.set(spec.key, entry as PageEntry<object>);
+  return entry;
 }
 
-export function PageChunk({ children }: { children: ReactNode }) {
-  return <Suspense fallback={<p role="status">Loading page…</p>}>{children}</Suspense>;
+/**
+ * Renders the page as soon as its import resolves. A Suspense fallback would
+ * commit first, and react-dom then holds the resolved page for up to 300ms.
+ */
+export function PageFrame<P extends object>({ spec, pageProps }: { spec: PageSpec<P>; pageProps?: P }) {
+  const entry = beginPageImport(spec);
+  const [, setTick] = useState(0);
+  useLayoutEffect(() => {
+    if (entry.module) return;
+    let live = true;
+    void entry.promise.then(() => { if (live) setTick(value => value + 1); });
+    return () => { live = false; };
+  }, [entry]);
+  if (!entry.module) return <p role="status">Loading page…</p>;
+  return createElement(entry.module.default, pageProps);
 }
