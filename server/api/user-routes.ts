@@ -118,7 +118,7 @@ export async function registerUserApiRoutes(app: FastifyInstance, deps: { pool: 
     const poll = query.changed_since === undefined ? undefined
       : await pollCollection(db, access, 'agents', query.project_id, query.changed_since);
     if (poll && 'changes' in poll) return reply.send(poll);
-    const page = await listUserAgents(db, access, { projectId: query.project_id, cursor: query.cursor, limit: query.limit, ids: query.ids?.split(',') });
+    const page = await listUserAgents(db, access, { projectId: query.project_id, cursor: query.cursor, limit: query.limit, changedSince: query.changed_since, ids: query.ids?.split(',') });
     return reply.send({ items: page.items.map(toAgent), nextCursor: page.nextCursor, ...poll });
   }));
 
@@ -129,7 +129,7 @@ export async function registerUserApiRoutes(app: FastifyInstance, deps: { pool: 
     const poll = query.changed_since === undefined ? undefined
       : await pollCollection(db, access, 'runs', query.project_id, query.changed_since);
     if (poll && 'changes' in poll) return reply.send(poll);
-    const page = await listUserRuns(db, access, { projectId: query.project_id, cursor: query.cursor, limit: query.limit, ids: query.ids?.split(',') });
+    const page = await listUserRuns(db, access, { projectId: query.project_id, cursor: query.cursor, limit: query.limit, changedSince: query.changed_since, ids: query.ids?.split(',') });
     return reply.send({ items: page.items.map(toRunListItem), nextCursor: page.nextCursor, ...poll });
   }));
 

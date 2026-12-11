@@ -148,6 +148,42 @@ describe('user REST API', () => {
     if (spaRoot) rmSync(spaRoot, { recursive: true, force: true });
   });
 
+  it('loads both owned lists in one request each and preserves ordered cursor walks', async () => {
+    const owner = 'snapshot-owner';
+    await db.insert(users).values({ id: owner, email: 'snapshot@example.test' });
+    const project = await projectsRepo.createProject(db, { kind: 'user', userId: owner }, {
+      name: 'Snapshot', type: 'coding', lifecycle: 'active', tags: [], staleThresholdMinutes: 15,
+      heartbeatExpected: true, reportingInstructions: '',
+    });
+    await pool.query(`insert into agents (project_id, name, title, workload_type)
+      select $1, 'agent-'||n, 'Agent '||n, 'coding' from generate_series(1, 205) n`, [project.id]);
+    await pool.query(`insert into runs (project_id, agent_id, title, workload_type)
+      select project_id, id, title, workload_type from agents where project_id=$1`, [project.id]);
+    const paths: string[] = [];
+    const { tracker } = createHttpSources({ fetch: async input => {
+      paths.push(String(input));
+      const response = await call('GET', String(input), owner);
+      return new Response(response.body, { status: response.statusCode });
+    } });
+    const [runs, agents] = await Promise.all([tracker.listRuns(), tracker.listAgents()]);
+    expect(paths.sort()).toEqual(['/api/agents?changed_since=start&limit=5000', '/api/runs?changed_since=start&limit=5000']);
+    for (const [name, rows] of [['runs', runs], ['agents', agents]] as const) {
+      const path = '/api/' + name;
+      expect(rows).toHaveLength(205);
+      expect(rows.every(row => row.projectId === project.id)).toBe(true);
+      const ordinary = await call('GET', path + '?limit=5000', owner);
+      expect(ordinary.json().items).toHaveLength(100);
+      const legacy = await listAll(path + '?limit=100', owner);
+      expect(new Set(legacy.map(row => row.id)).size).toBe(205);
+      const snapshot = await call('GET', path + '?changed_since=start&limit=5000', owner);
+      expect(snapshot.json()).toMatchObject({ ownerId: owner, nextCursor: null });
+      expect(snapshot.json().items).toEqual(legacy);
+      expect(await listAll(path + '?changed_since=start&limit=37', owner)).toEqual(legacy);
+      // This owner has a rich run with PR, tool and child attachments.
+      expect(await listAll(path + '?changed_since=start&limit=5000', userA)).toEqual(await listAll(path + '?limit=100', userA));
+    }
+  });
+
   it('reconciles 1,000 rows, heartbeats and late subtransaction commits without resending idle records', async () => {
     const id = 'poll-owner';
     await db.insert(users).values({ id, email: 'poll@example.test', displayName: 'Poll' });
@@ -177,7 +213,7 @@ describe('user REST API', () => {
     const initial = await cycle();
     expect(initial.runs).toHaveLength(1000);
     expect(initial.agents.map(a => a.id)).toEqual([agent.id]);
-    expect(initial.requests).toBe(11);
+    expect(initial.requests).toBe(2);
     expect(initial.records).toHaveLength(1001);
     for (let i = 0; i < 3; i++) expect(await cycle()).toMatchObject({ requests: 2, records: [] });
 

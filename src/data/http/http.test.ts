@@ -54,11 +54,12 @@ describe('HTTP contract adapters', () => {
     expect(String(fetch.mock.calls[0]![0]).replace('&limit=100', '')).toBe('/api/projects?include_archived=true');
     expect(String(fetch.mock.calls[1]![0]).replace('&limit=100', '')).toBe('/api/projects?include_archived=true&cursor=opaque%2Fnext');
     for (const [path] of fetch.mock.calls) {
-      expect(new URL(String(path), 'https://tracker.example').searchParams.getAll('limit')).toEqual(['100']);
+      const url = new URL(String(path), 'https://tracker.example');
+      expect(url.searchParams.getAll('limit')).toEqual([url.pathname === '/api/projects' ? '100' : '5000']);
     }
     expect(fetch.mock.calls.map(call => call[0]).filter(url => String(url).startsWith('/api/runs/'))).toEqual([]);
   });
-  it('reads 250 runs in three requests using the page limit on every request', async () => {
+  it('reads 250 runs in one snapshot request', async () => {
     const runIds = Array.from({ length: 250 }, (_, index) => String(index));
     const fetch = vi.fn<typeof globalThis.fetch>().mockImplementation(async path => {
       const url = new URL(String(path), 'https://tracker.example');
@@ -75,9 +76,7 @@ describe('HTTP contract adapters', () => {
 
     expect((await tracker.listRuns()).map(run => run.id)).toEqual(runIds);
     expect(fetch.mock.calls.map(([path]) => path)).toEqual([
-      '/api/runs?changed_since=start&limit=100',
-      '/api/runs?changed_since=start&limit=100&cursor=100',
-      '/api/runs?changed_since=start&limit=100&cursor=200',
+      '/api/runs?changed_since=start&limit=5000',
     ]);
   });
   it('reuses the serialized request_id on a transport retry and creates a fresh id for the next action', async () => {
