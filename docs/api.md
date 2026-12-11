@@ -525,6 +525,8 @@ The run and agent list routes accept an optional `changed_since` query. Omitting
 
 The token is the oldest transaction ID in the database snapshot. The delta scans tuple transaction IDs through the next snapshot's upper bound, including PostgreSQL subtransactions. A transaction open at the boundary stays in the overlap until commit, even if the row timestamps precede the poll by hours. A full 32-bit transaction-ID wrap between polls reconciles version metadata across the collection. Reads always enforce the authenticated owner and optional project scope.
 
+On `GET /api/runs` and `GET /api/agents`, a snapshot request with `changed_since=start` and no `ids` accepts a `limit` of up to 5,000. The browser requests 5,000 rows on each snapshot page and follows `nextCursor` for larger lists. Omitting the limit still selects 50 rows. Other paginated reads, including hydration by ID, keep the 100-row ceiling.
+
 ## Project-card reads
 
 Browser sessions can read up to 100 projects per request with
