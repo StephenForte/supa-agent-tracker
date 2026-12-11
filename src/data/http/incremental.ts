@@ -14,7 +14,7 @@ function incrementalList<T extends Row>(client: HttpClient, path: string, checkO
   const query = (params: URLSearchParams) => path + '?' + params;
 
   async function pages(ids?: string[]) {
-    const params = new URLSearchParams({ changed_since: 'start', limit: '100' });
+    const params = new URLSearchParams({ changed_since: 'start', limit: ids ? '100' : '5000' });
     if (ids) params.set('ids', ids.join(','));
     const rows: T[] = [];
     let token = '';

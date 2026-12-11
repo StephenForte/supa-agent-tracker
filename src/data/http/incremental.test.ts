@@ -145,3 +145,18 @@ it('shares the two account lists with every project view, including scoped-only 
   expect(paths).toHaveLength(12);
   expect(paths.every(url => !url.searchParams.has('project_id'))).toBe(true);
 });
+
+it('keeps the first snapshot token when the server splits a list across pages', async () => {
+  const paths: string[] = [];
+  const { tracker } = createHttpSources({ fetch: async input => {
+    const url = new URL(String(input), 'http://test');
+    paths.push(url.search);
+    if (url.searchParams.get('changed_since') !== 'start') return idle('a');
+    const second = url.searchParams.has('cursor');
+    return json({ ownerId: 'a', token: second ? '22' : '11', items: [{ id: second ? 'b' : 'a' }],
+      nextCursor: second ? null : 'cursor' });
+  } });
+  expect((await tracker.listAgents()).map(row => row.id)).toEqual(['a', 'b']);
+  await tracker.listAgents();
+  expect(paths).toEqual(['?changed_since=start&limit=5000', '?changed_since=start&limit=5000&cursor=cursor', '?changed_since=11']);
+});
