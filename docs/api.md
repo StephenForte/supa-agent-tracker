@@ -22,7 +22,7 @@ Failures use one JSON shape and a stable `code`:
 | `conflict` | 409 | `expected_revision` does not match. `error.details.current` is the current resource |
 | `idempotency_mismatch` | 409 | The same `request_id` was reused with a different body |
 | `payload_too_large` | 413 | JSON body exceeds 1 MiB (1,048,576 bytes) |
-| `rate_limited` | 429 | A per-IP or per-credential request limit was exceeded |
+| `rate_limited` | 429 | A request limit or the MCP bearer lookup capacity was exceeded |
 | `internal_error` | 500 | Unexpected failure. The message is always `Internal server error` |
 | `database_unreachable` | 503 | Readiness check could not query Postgres |
 | `migrations_pending` | 503 | Readiness check found SQL files that are not applied |

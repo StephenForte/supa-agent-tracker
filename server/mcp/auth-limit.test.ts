@@ -4,6 +4,7 @@ import type { FastifyInstance } from 'fastify';
 import type pg from 'pg';
 
 import { buildApp } from '../app/build-app.js';
+import { createLoggerOptions } from '../app/logging.js';
 import { createDb } from '../db/client.js';
 import { runMigrations } from '../db/migrate.js';
 import { createPool } from '../db/pool.js';
@@ -11,6 +12,7 @@ import { users } from '../db/schema.js';
 import { migrationsDir, spaRoot } from '../paths.js';
 import * as credentials from '../repo/credentials.js';
 import { createScratchDatabase, type ScratchDatabase } from '../test/database.js';
+import { hashToken } from '../tokens/auth.js';
 import { createRejectedBearerLimiter } from './auth-limit.js';
 
 const userId = 'mcp-auth-limit-owner';
@@ -30,6 +32,7 @@ describe('MCP bearer lookup limits over real Postgres', () => {
   let scratch: ScratchDatabase;
   let pool: pg.Pool;
   let app: FastifyInstance;
+  const logs: string[] = [];
 
   beforeAll(async () => {
     scratch = await createScratchDatabase();
@@ -39,7 +42,7 @@ describe('MCP bearer lookup limits over real Postgres', () => {
     app = await buildApp({
       config: { databaseUrl: scratch.connectionString, publicUrl: origin, nodeEnv: 'test',
         port: 0, migrateOnBoot: false, trustProxyHops: 0 },
-      pool, migrationsDir, spaRoot,
+      pool, migrationsDir, spaRoot, logger: createLoggerOptions({ write: (message) => logs.push(message) }),
     });
   });
 
@@ -188,9 +191,15 @@ describe('MCP bearer lookup limits over real Postgres', () => {
       for (let i = 0; i < 19; i++) {
         expect((await request(ip, unknownBearer())).statusCode).toBe(401);
       }
-      const lookup = vi.spyOn(credentials, 'authenticateCredentialHash').mockRejectedValueOnce(new Error('test database failure'));
+      const tokenHash = hashToken(bearer.slice('Bearer '.length));
+      const lookup = vi.spyOn(credentials, 'authenticateCredentialHash')
+        .mockRejectedValueOnce(new Error(`Failed query: test lookup\nparams: ${tokenHash}`));
       try {
-        expect((await request(ip, bearer)).statusCode).toBe(500);
+        const failed = await request(ip, bearer);
+        expect(failed.statusCode).toBe(500);
+        expect(failed.json().error).toEqual({ code: 'internal_error', message: 'Internal server error' });
+        expect(logs.some((line) => line.includes(tokenHash)), 'Database error leaked the bearer hash').toBe(false);
+        expect(logs.some((line) => line.includes('MCP bearer lookup failed'))).toBe(true);
         expect((await request(ip, bearer)).statusCode).toBe(405);
       } finally {
         lookup.mockRestore();

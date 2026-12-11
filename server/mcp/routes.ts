@@ -57,6 +57,9 @@ export async function registerMcpRoutes(app: FastifyInstance, deps: RouteDeps & 
       let credential;
       try {
         credential = await authenticateBearer(request);
+      } catch {
+        // Query errors can embed parameters, including the presented token hash.
+        throw new Error('MCP bearer lookup failed');
       } finally {
         lookupsInFlight -= 1;
       }
