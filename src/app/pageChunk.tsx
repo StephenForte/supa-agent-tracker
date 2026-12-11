@@ -1,4 +1,4 @@
-import { createElement, useLayoutEffect, useState, type ComponentType } from 'react';
+import { createElement, useCallback, useSyncExternalStore, type ComponentType } from 'react';
 import { Button } from '../components/ui/Button';
 
 /** Survives one document reload so a missing chunk cannot reload forever. */
@@ -75,13 +75,13 @@ export function beginPageImport<P extends object>(spec: PageSpec<P>): PageEntry<
  */
 export function PageFrame<P extends object>({ spec, pageProps }: { spec: PageSpec<P>; pageProps?: P }) {
   const entry = beginPageImport(spec);
-  const [, setTick] = useState(0);
-  useLayoutEffect(() => {
-    if (entry.module) return;
+  const subscribe = useCallback((notify: () => void) => {
+    if (entry.module) return () => {};
     let live = true;
-    void entry.promise.then(() => { if (live) setTick(value => value + 1); });
+    void entry.promise.then(() => { if (live) notify(); });
     return () => { live = false; };
   }, [entry]);
-  if (!entry.module) return <p role="status">Loading page…</p>;
-  return createElement(entry.module.default, pageProps);
+  const loaded = useSyncExternalStore(subscribe, () => entry.module);
+  if (!loaded) return <p role="status">Loading page…</p>;
+  return createElement(loaded.default, pageProps);
 }
