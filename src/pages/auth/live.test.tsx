@@ -32,6 +32,10 @@ async function setup(path: string, signedIn = true) {
     else if (path.startsWith('/api/agents')) value = { ownerId: account.id, token: '1', items: agents, nextCursor: null };
     else if (path.startsWith('/api/runs?') || path === '/api/runs') value = { ownerId: account.id, token: '1', items: runs.map(run => ({ ...run, events: undefined })), nextCursor: null };
     else if (path.startsWith('/api/runs/')) value = runs.find(run => run.id === path.split('/')[3]);
+    else if (path.startsWith('/api/next-steps?project_ids=') || path.startsWith('/api/private-notes?project_ids=')) {
+      const ids = new URL(path, 'http://test').searchParams.get('project_ids')!.split(',');
+      value = { items: ids.map(projectId => ({ ...(path.startsWith('/api/next-steps?') ? steps : note), projectId })) };
+    }
     else if (path.endsWith('/next-steps')) value = steps;
     else if (path.endsWith('/private-note')) value = note;
     else if (path === '/api/tokens' && init?.method === 'POST') {

@@ -1,5 +1,5 @@
-import { and, eq } from 'drizzle-orm';
-import { nextSteps, waitingNotes, auditEvents, runs } from '../db/schema.js';
+import { and, eq, inArray } from 'drizzle-orm';
+import { nextSteps, waitingNotes, auditEvents, projects, runs } from '../db/schema.js';
 import { AccessError, actorColumns, checkRevision, requireUser, withProject, type Access, type CredentialAccess, type Database, type Transaction, type UserAccess, type WriteResult } from './access.js';
 export type NextStep = typeof nextSteps.$inferSelect;
 export type WaitingNote = typeof waitingNotes.$inferSelect;
@@ -15,6 +15,26 @@ export async function listNextSteps(db: Database, access: Access, projectId: str
     waitingNote: (await tx.select().from(waitingNotes).where(eq(waitingNotes.projectId, projectId)))[0] ?? null,
   }));
 }
+export async function listProjectSteps(db: Database, access: UserAccess, ids: string[]) {
+  requireUser(access);
+  const rows = await db.select({ projectId: projects.id, step: nextSteps, waitingNote: waitingNotes })
+    .from(projects)
+    .leftJoin(nextSteps, eq(nextSteps.projectId, projects.id))
+    .leftJoin(waitingNotes, eq(waitingNotes.projectId, projects.id))
+    .where(and(eq(projects.ownerId, access.userId), inArray(projects.id, ids)))
+    .orderBy(projects.id, nextSteps.position, nextSteps.id);
+  const items = new Map<string, { projectId: string; steps: NextStep[]; waitingNote: WaitingNote | null }>();
+  for (const { projectId, step, waitingNote } of rows) {
+    let item = items.get(projectId);
+    if (!item) {
+      item = { projectId, steps: [], waitingNote };
+      items.set(projectId, item);
+    }
+    if (step) item.steps.push(step);
+  }
+  return [...items.values()];
+}
+
 export async function createNextStep(db: Database, access: CredentialAccess, projectId: string, input: StepInput): Promise<NextStep> {
   if (access.kind !== 'credential') throw new AccessError('forbidden');
   return withProject(db, access, projectId, async (tx) => {
