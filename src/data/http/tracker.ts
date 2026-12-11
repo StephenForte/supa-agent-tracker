@@ -4,6 +4,7 @@ import type { BoardEntry, BoardPage, BoardSummary } from '../../domain/types.js'
 import { emptyPublicProfile } from '../../domain/public/profile.js';
 import { actionFields, HttpError, nullable, pages, segment, write, type HttpClient } from './client.js';
 import { createListCache } from './incremental.js';
+import { projectReader } from './projectReader.js';
 import { createObservable, type Visibility } from './observable.js';
 export function createHttpTracker(client: HttpClient, visibility?: Visibility, onSessionChange: () => void = () => {}): TrackerDataSource {
   const observable = createObservable(visibility);
@@ -15,6 +16,7 @@ export function createHttpTracker(client: HttpClient, visibility?: Visibility, o
     // or recursively retrying a failed session endpoint.
     if (path !== '/api/auth/get-session') void getSession(false).catch(() => {});
   });
+  const readSteps = projectReader<ProjectNextSteps>(client, '/api/next-steps', 'next-steps');
   const stepProjects = new Map<string, string>();
   async function mutation<T>(operation: () => Promise<T>): Promise<T> {
     const result = await operation();
@@ -126,7 +128,8 @@ export function createHttpTracker(client: HttpClient, visibility?: Visibility, o
     resolveBoardEntry: (projectId, id, revision, resolution) => mutation(() => write<BoardEntry>(client, `/api/projects/${segment(projectId)}/board/${segment(id)}/resolve`, 'POST', { resolution, expected_revision: revision, ...actionFields() })),
     reopenBoardEntry: (projectId, id, revision) => mutation(() => write<BoardEntry>(client, `/api/projects/${segment(projectId)}/board/${segment(id)}/reopen`, 'POST', { expected_revision: revision, ...actionFields() })),
     listNextSteps: id => observable.read(`steps:${id}`, async () => {
-      const bundle = await client.request<ProjectNextSteps>(`/api/projects/${segment(id)}/next-steps`);
+      const { steps, waitingNote } = await readSteps(id);
+      const bundle = { steps, waitingNote };
       for (const [step, project] of stepProjects) if (project === id) stepProjects.delete(step);
       bundle.steps.forEach(step => stepProjects.set(step.id, id)); return bundle;
     }),

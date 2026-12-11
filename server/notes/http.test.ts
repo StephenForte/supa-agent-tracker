@@ -214,6 +214,55 @@ describe('next-step and private-note HTTP', () => {
     expect((await notes.getPrivateNote(db, owner, project.id))?.text).toBe(sentinel);
   });
 
+  it('reads only owned projects, matching both detail responses while a project is locked', async () => {
+    const empty = await projects.createProject(db, owner, { name: 'Empty', type: 'coding' });
+    const foreign = await projects.createProject(db, stranger, { name: 'Other', type: 'coding' });
+    await notes.setPrivateNote(db, stranger, foreign.id, 0, 'Other owner only');
+    for (const [batch, single] of [['next-steps', 'next-steps'], ['private-notes', 'private-note']]) {
+      const path = `/api/${batch}?project_ids=`;
+      const ids = [project.id, empty.id];
+      const expected = await Promise.all(ids.map(async projectId => {
+        const detail = await asUser(owner.userId, 'GET', `/api/projects/${projectId}/${single}`);
+        expect(detail.statusCode).toBe(200);
+        return { ...detail.json(), projectId };
+      }));
+      const lock = await pool.connect();
+      let timeout: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await lock.query('BEGIN');
+        await lock.query('SELECT id FROM projects WHERE id = $1 FOR UPDATE', [project.id]);
+        for (const hidden of [foreign.id, 'unknown-project']) {
+          const result = await Promise.race([
+            asUser(owner.userId, 'GET', path + [...ids, hidden].join(',')),
+            new Promise<never>((_, reject) => { timeout = setTimeout(() => reject(new Error('Read blocked on row lock')), 2500); }),
+          ]);
+          clearTimeout(timeout);
+          expect(result.statusCode).toBe(200);
+          expect(result.json().items).toHaveLength(2);
+          expect(result.json().items).toEqual(expect.arrayContaining(expected));
+        }
+      } finally {
+        clearTimeout(timeout);
+        await lock.query('ROLLBACK');
+        lock.release();
+      }
+    }
+  });
+
+  it('requires a session and validates each batch before reading', async () => {
+    for (const endpoint of ['/api/next-steps', '/api/private-notes']) {
+      for (const suffix of ['', '?project_ids=', '?project_ids=a,,b', '?project_ids=a%2Fb',
+        '?project_ids=a&project_ids=b', '?project_ids=' + 'x'.repeat(129), '?project_ids=' + Array(101).fill('p').join(',')]) {
+        const response = await asUser(owner.userId, 'GET', endpoint + suffix);
+        expect(response.statusCode).toBe(400);
+        expect(response.json().error.code).toBe('validation_error');
+      }
+      const bearer = await app.inject({ url: endpoint + '?project_ids=' + project.id, headers: { authorization: 'Bearer hash-http-real' } });
+      expect(bearer.statusCode).toBe(401);
+    }
+  });
+
+
   it('fails if the agent or MCP tree references private-notes', () => {
     const files = [...sourceFiles(path.join(repoRoot, 'server/steps')), ...sourceFiles(path.join(repoRoot, 'server/mcp'))];
     expect(files.length).toBeGreaterThan(0);

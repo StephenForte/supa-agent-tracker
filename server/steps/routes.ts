@@ -11,6 +11,9 @@ import { registerPrivateNoteRoutes } from '../notes/routes.js';
 import { ConflictError, jsonSafe, parseInput, requestHash, runMutation, sendServiceError } from './protocol.js';
 
 const id = z.string().regex(/^[A-Za-z0-9._:-]{1,128}$/);
+const projectIdsQuery = z.object({
+  project_ids: z.string().transform(value => value.split(',')).pipe(z.array(id).min(1).max(100)),
+}).strict();
 const projectParams = z.object({ projectId: id });
 const stepParams = projectParams.extend({ stepId: id });
 const completionBody = z.object({
@@ -29,6 +32,17 @@ function userAccess(request: FastifyRequest, reply: FastifyReply): UserAccess | 
 }
 
 function registerNextStepRoutes(app: FastifyInstance, db: AppDatabase): void {
+  app.get('/api/next-steps', { preHandler: requireUser }, async (request, reply) => {
+    const access = userAccess(request, reply);
+    if (!access) return;
+    try {
+      const { project_ids } = parseInput(projectIdsQuery, request.query);
+      return jsonSafe({ items: await stepRepo.listProjectSteps(db, access, project_ids) });
+    } catch (error) {
+      return sendServiceError(reply, error);
+    }
+  });
+
   app.get('/api/projects/:projectId/next-steps', { preHandler: requireUser }, async (request, reply) => {
     const access = userAccess(request, reply);
     if (!access) return;

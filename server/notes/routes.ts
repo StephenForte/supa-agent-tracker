@@ -12,6 +12,9 @@ import { ConflictError, jsonSafe, parseInput, requestHash, runMutation, sendServ
 export const PRIVATE_NOTE_MAX_CHARS = 20_000;
 
 const id = z.string().regex(/^[A-Za-z0-9._:-]{1,128}$/);
+const projectIdsQuery = z.object({
+  project_ids: z.string().transform(value => value.split(',')).pipe(z.array(id).min(1).max(100)),
+}).strict();
 const projectParams = z.object({ projectId: id });
 const noteBody = z.object({
   text: z.string().max(PRIVATE_NOTE_MAX_CHARS),
@@ -33,6 +36,17 @@ function emptyNote(projectId: string) {
 }
 
 export function registerPrivateNoteRoutes(app: FastifyInstance, db: AppDatabase): void {
+  app.get('/api/private-notes', { preHandler: requireUser }, async (request, reply) => {
+    const access = session(request, reply);
+    if (!access) return;
+    try {
+      const { project_ids } = parseInput(projectIdsQuery, request.query);
+      return jsonSafe({ items: await noteRepo.listPrivateNotes(db, access, project_ids) });
+    } catch (error) {
+      return sendServiceError(reply, error);
+    }
+  });
+
   app.get('/api/projects/:projectId/private-note', { preHandler: requireUser }, async (request, reply) => {
     const access = session(request, reply);
     if (!access) return;
