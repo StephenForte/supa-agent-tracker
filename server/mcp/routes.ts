@@ -17,6 +17,8 @@ export const CREDENTIAL_REQUESTS_PER_MINUTE = 120;
 export const REJECTED_BEARERS_PER_MINUTE_PER_IP = 20;
 export const MAX_CONCURRENT_BEARER_LOOKUPS = 4;
 export const MAX_WAITING_BEARER_LOOKUPS = 100;
+/** JSON-RPC batches were removed in the MCP spec (2025-06-18). One message per POST. */
+export const JSON_RPC_BATCH_UNSUPPORTED = 'Invalid Request: batch requests are not supported; send one message per request';
 const MINUTE_MS = 60_000;
 
 export async function registerMcpRoutes(app: FastifyInstance, deps: RouteDeps & { config?: { publicUrl: string } }): Promise<void> {
@@ -90,6 +92,29 @@ export async function registerMcpRoutes(app: FastifyInstance, deps: RouteDeps & 
       if (request.method !== 'POST') return reply.header('Allow', 'POST').code(405).send(apiError('method_not_allowed', 'Use POST for MCP requests'));
     },
     handler: async (request, reply) => {
+      // onRequest runs before the body is parsed, so a check there never sees an array.
+      // Reject every array before any server or transport exists. Do not pass the array
+      // into handleRequest: the SDK dispatches each element, and an omitted body makes
+      // it parse the raw stream and do the same.
+      if (Array.isArray(request.body)) {
+        // Fastify appends "; charset=utf-8" on reply.send. The SDK's own 400s
+        // (createJsonErrorResponse) set Content-Type to application/json exactly,
+        // so this response is written on the raw reply the same way.
+        const payload = JSON.stringify({
+          jsonrpc: '2.0',
+          error: { code: -32600, message: JSON_RPC_BATCH_UNSUPPORTED },
+          id: null,
+        });
+        reply.hijack();
+        reply.raw.writeHead(400, {
+          'Content-Type': 'application/json',
+          'Cache-Control': 'no-store',
+          'x-request-id': request.id,
+          'X-Content-Type-Options': 'nosniff',
+        });
+        reply.raw.end(payload);
+        return;
+      }
       const credential = request.mcpCredential!;
       const context: ToolContext = {
         access: { kind: 'credential', userId: credential.userId, credentialId: credential.credentialId, projectIds: credential.allowedProjectIds },
@@ -124,7 +149,10 @@ export async function registerMcpRoutes(app: FastifyInstance, deps: RouteDeps & 
       reply.raw.setHeader('x-request-id', request.id);
       reply.raw.setHeader('Cache-Control', 'no-store');
       try {
-        await transport.handleRequest(request.raw, reply.raw, request.body);
+        // undefined lets the transport read the raw stream and accept a batch that
+        // Fastify did not parse into request.body. null stays on the parsed-body path.
+        const parsedBody = request.body === undefined ? null : request.body;
+        await transport.handleRequest(request.raw, reply.raw, parsedBody);
       } catch {
         if (!reply.raw.headersSent) { reply.raw.writeHead(500, { 'Content-Type': 'application/json' }); reply.raw.end(JSON.stringify(apiError('internal_error', 'Internal server error'))); }
         else reply.raw.end();

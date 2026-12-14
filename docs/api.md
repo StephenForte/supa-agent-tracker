@@ -273,7 +273,7 @@ never zero. Unknown fields are rejected. JSON bodies retain the global 1 MiB cap
 MCP limits are in memory per process and reset on restart. The per-credential
 limit is **120 authenticated HTTP requests per fixed 60-second window**, including
 initialization and notifications. Excess requests receive HTTP 429 `rate_limited`
-with `Retry-After: 60`.
+with `Retry-After: 60`. JSON-RPC batches are refused with HTTP 400; send one message per request.
 
 After **20 rejected well-formed bearers per client IP in a fixed 60-second window**,
 every well-formed bearer from that address, including a valid one, receives HTTP
