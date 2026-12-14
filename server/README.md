@@ -240,7 +240,7 @@ MCP and token routes use a request logger that omits arbitrary request data, inc
 query strings. Tool errors and caught database failures never log raw arguments or
 exceptions. The MCP limiters are in memory per process and reset on restart.
 Each credential has a limit of 120 authenticated HTTP requests per fixed 60-second
-window. After 20 rejected well-formed bearers from one client IP in a fixed
+window. JSON-RPC batches are refused with HTTP 400; send one message per request. After 20 rejected well-formed bearers from one client IP in a fixed
 60-second window, all well-formed bearers from that address, including valid ones,
 receive HTTP 429 with `Retry-After: 60` until the window ends. Across all addresses,
 up to 4 bearer authentications can run at once. Additional well-formed bearers wait in arrival order.
